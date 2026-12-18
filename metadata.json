@@ -1,0 +1,6 @@
+{
+  "name": "TicketKluis",
+  "description": "Bewaar al je tickets lokaal en offline, lees gegevens automatisch uit, zet ze in Google Agenda en toon je QR-code bliksemsnel aan de ingang.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
