@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import {fileURLToPath} from 'url';
-import {GoogleGenAI} from '@google/genai';
+import {GoogleGenAI, Type} from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,34 +40,25 @@ async function startServer() {
         httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
       });
 
-      const inputBlocks: Array<
-        | {type: 'text'; text: string}
-        | {type: 'image'; mime_type: string; data: string}
-        | {type: 'document'; mime_type: string; data: string}
+      const parts: Array<
+        | {text: string}
+        | {inlineData: {mimeType: string; data: string}}
       > = [];
 
-      if (base64Data && mimeType) {
-        if (mimeType === 'application/pdf') {
-          inputBlocks.push({
-            type: 'document',
-            mime_type: 'application/pdf',
+      if (base64Data && mimeType && (mimeType === 'application/pdf' || mimeType.startsWith('image/'))) {
+        parts.push({
+          inlineData: {
+            mimeType,
             data: base64Data,
-          });
-        } else if (mimeType.startsWith('image/')) {
-          inputBlocks.push({
-            type: 'image',
-            mime_type: mimeType,
-            data: base64Data,
-          });
-        }
+          },
+        });
       }
 
       const textHint = extractedText
         ? `\n\nReeds lokaal uitgelezen tekst (ter ondersteuning):\n${extractedText.slice(0, 6000)}`
         : '';
 
-      inputBlocks.push({
-        type: 'text',
+      parts.push({
         text:
           'Lees dit ticket nauwkeurig uit en geef de gegevens terug in het gevraagde JSON-formaat. ' +
           'Gebruik geldige ISO 8601 lokale datum-tijdnotatie (YYYY-MM-DDTHH:mm) voor startdatum_tijd en einddatum_tijd. ' +
@@ -75,36 +66,34 @@ async function startServer() {
           textHint,
       });
 
-      const interaction = await ai.interactions.create({
+      const response = await ai.models.generateContent({
         model: 'gemini-2.5-flash',
-        input: inputBlocks,
-        system_instruction:
-          'Je bent een nauwkeurige Belgisch-Nederlandse ticketlezer. Extraheer enkel feitelijke ticketgegevens in exact het opgegeven JSON-schema.',
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
+        contents: [{role: 'user', parts}],
+        config: {
+          systemInstruction:
+            'Je bent een nauwkeurige Belgisch-Nederlandse ticketlezer. Extraheer enkel feitelijke ticketgegevens in exact het opgegeven JSON-schema.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
             properties: {
-              titel: {type: 'string', description: 'Naam van het evenement, rit of vlucht'},
+              titel: {type: Type.STRING, description: 'Naam van het evenement, rit of vlucht'},
               startdatum_tijd: {
-                type: 'string',
+                type: Type.STRING,
                 description: 'Startdatum en uur in ISO-formaat YYYY-MM-DDTHH:mm',
               },
               einddatum_tijd: {
-                type: 'string',
+                type: Type.STRING,
                 description: 'Einddatum en uur in ISO-formaat YYYY-MM-DDTHH:mm indien vermeld',
               },
-              locatie: {type: 'string', description: 'Naam van zaal, museum, stadion of station'},
-              adres: {type: 'string', description: 'Straat, stad of volledig adres'},
+              locatie: {type: Type.STRING, description: 'Naam van zaal, museum, stadion of station'},
+              adres: {type: Type.STRING, description: 'Straat, stad of volledig adres'},
               zitplaats: {
-                type: 'string',
+                type: Type.STRING,
                 description: 'Rij, stoel, vak, rijtuig of staanplaats',
               },
-              prijs: {type: 'string', description: 'Ticketprijs indien vermeld, bv. € 45,00'},
+              prijs: {type: Type.STRING, description: 'Ticketprijs indien vermeld, bv. € 45,00'},
               boekingsnummer: {
-                type: 'string',
+                type: Type.STRING,
                 description: 'Ordernummer, reservatiecode of PNR',
               },
             },
@@ -122,21 +111,37 @@ async function startServer() {
         },
       });
 
-      const rawJson = interaction.output_text?.trim();
-      if (!rawJson) {
+      const rawText = response.text?.trim();
+      if (!rawText) {
         return res.status(502).json({
           error: 'Google AI gaf geen leesbaar resultaat terug. Vul het ticket handmatig aan.',
         });
       }
 
-      const parsed = JSON.parse(rawJson);
+      const cleanedJson = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      const parsed = JSON.parse(cleanedJson);
       return res.json({data: parsed});
     } catch (err: unknown) {
       console.error('Gemini parse-ticket error:', err);
-      const message =
-        err instanceof Error && err.message.includes('429')
-          ? 'Te veel AI-aanvragen op dit moment. Probeer straks opnieuw of vul handmatig aan.'
-          : 'Slim inlezen met AI is niet gelukt. Controleer je verbinding of vul de velden handmatig aan.';
+      const errMsg = err instanceof Error ? err.message : String(err);
+      let message =
+        'Slim inlezen met AI is niet gelukt. Controleer je verbinding of vul de velden handmatig aan.';
+      if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED')) {
+        message =
+          'Te veel AI-aanvragen op dit moment. Probeer straks opnieuw of vul handmatig aan.';
+      } else if (
+        errMsg.includes('401') ||
+        errMsg.includes('403') ||
+        errMsg.includes('API_KEY_INVALID') ||
+        errMsg.includes('API key not valid')
+      ) {
+        message =
+          'De ingestelde AI-sleutel is ongeldig of heeft geen toegang. Controleer GEMINI_API_KEY of vul handmatig aan.';
+      }
       return res.status(500).json({error: message});
     }
   });
