@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowLeft,
   CalendarPlus,
@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import {formatTicketDate} from '../lib/db';
 import {acquireScreenWakeLock, shareTicketAsset} from '../lib/extras';
-import {formatLabel, renderBarcodeToCanvas} from '../lib/qr';
+import {formatLabel, renderBarcodeToDataUrl} from '../lib/qr';
 import type {Ticket, TicketGroup} from '../types';
 
 interface TicketDetailScreenProps {
@@ -43,14 +43,18 @@ export const TicketDetailScreen: React.FC<TicketDetailScreenProps> = ({
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [barcodeRenderFailed, setBarcodeRenderFailed] = useState(false);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const touchStartX = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const safeIndex = Math.min(activeIndex, Math.max(0, group.tickets.length - 1));
   const ticket = group.tickets[safeIndex];
+
+  // Render barcode/QR to a crisp PNG data URL via a fresh offscreen canvas for each ticket
+  const barcodeDataUrl = useMemo(() => {
+    if (!ticket?.barcodeValue) return null;
+    return renderBarcodeToDataUrl(ticket.barcodeValue, ticket.barcodeFormat || 'QR_CODE');
+  }, [ticket?.barcodeValue, ticket?.barcodeFormat, ticket?.id]);
 
   // Keep screen awake with Screen Wake Lock API while the QR screen is open
   useEffect(() => {
@@ -111,20 +115,6 @@ export const TicketDetailScreen: React.FC<TicketDetailScreenProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [menuOpen]);
 
-  // Redraw crisp black-on-white QR / barcode
-  useEffect(() => {
-    if (!ticket?.barcodeValue || !canvasRef.current) {
-      setBarcodeRenderFailed(false);
-      return;
-    }
-    const ok = renderBarcodeToCanvas(
-      canvasRef.current,
-      ticket.barcodeValue,
-      ticket.barcodeFormat || 'QR_CODE',
-    );
-    setBarcodeRenderFailed(!ok);
-  }, [ticket?.barcodeValue, ticket?.barcodeFormat, ticket?.id]);
-
   if (!ticket) return null;
 
   const {fullLabel} = formatTicketDate(ticket.startDate);
@@ -184,16 +174,16 @@ export const TicketDetailScreen: React.FC<TicketDetailScreenProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-white text-[var(--tk-text)] overflow-y-auto"
+      className="fixed inset-0 z-50 bg-white text-[var(--tk-text)] flex flex-col overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={`Ticket ${ticket.title}`}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
-      {/* Top Bar */}
-      <header className="sticky top-0 z-20 bg-white border-b border-[var(--tk-border)]">
-        <div className="max-w-2xl mx-auto px-4 min-h-[56px] py-2 flex items-center justify-between gap-2">
+      {/* Compact Top Bar */}
+      <header className="shrink-0 bg-white border-b border-[var(--tk-border)]">
+        <div className="max-w-2xl mx-auto px-4 min-h-[52px] py-1.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1 min-w-0 flex-1">
             <button
               type="button"
@@ -204,7 +194,7 @@ export const TicketDetailScreen: React.FC<TicketDetailScreenProps> = ({
               <ArrowLeft className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
             </button>
             <div className="min-w-0">
-              <h1 className="text-[1rem] font-semibold text-[var(--tk-text)] truncate leading-snug">
+              <h1 className="text-[1rem] font-semibold text-[var(--tk-text)] truncate leading-tight">
                 {ticket.title}
               </h1>
               <p className="text-[0.8125rem] text-[var(--tk-text-secondary)] truncate tabular-nums">
@@ -214,7 +204,6 @@ export const TicketDetailScreen: React.FC<TicketDetailScreenProps> = ({
           </div>
 
           <div className="flex items-center shrink-0 -mr-1.5">
-            {/* Sun indicator only (screen stays awake) */}
             <span
               className="min-h-[44px] min-w-[36px] flex items-center justify-center text-[var(--tk-amber)]"
               role="img"
@@ -224,7 +213,6 @@ export const TicketDetailScreen: React.FC<TicketDetailScreenProps> = ({
               <Sun className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
             </span>
 
-            {/* 3-dots overflow menu */}
             <div className="relative" ref={menuRef}>
               <button
                 type="button"
@@ -287,165 +275,169 @@ export const TicketDetailScreen: React.FC<TicketDetailScreenProps> = ({
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto px-5 pt-5 pb-12">
-        {/* Large QR / Barcode card with mint border (20px radius), pure black on white */}
-        <section
-          aria-label="Toegangscode"
-          className="bg-white rounded-[20px] border-2 border-[var(--tk-secondary)] p-5 flex flex-col items-center justify-center"
-        >
-          {ticket.barcodeValue && !barcodeRenderFailed ? (
-            <>
-              <div className="w-full flex items-center justify-center py-2 bg-white">
-                <canvas
-                  ref={canvasRef}
-                  aria-label={`${formatLabel(ticket.barcodeFormat)} voor ${ticket.title}`}
-                  className="max-w-full max-h-[300px] w-auto h-auto object-contain"
+      {/* Single-page compact layout */}
+      <main className="w-full max-w-2xl mx-auto flex-1 flex flex-col justify-between px-4 pt-3 pb-4">
+        <div>
+          {/* Crisp QR / Barcode card with mint border (20px radius), pure black on white */}
+          <section
+            aria-label="Toegangscode"
+            className="bg-white rounded-[20px] border-2 border-[var(--tk-secondary)] px-4 py-3 flex flex-col items-center justify-center"
+          >
+            {barcodeDataUrl ? (
+              <>
+                <img
+                  key={ticket.id}
+                  src={barcodeDataUrl}
+                  alt={`${formatLabel(ticket.barcodeFormat)} voor ${ticket.title}`}
+                  className="max-w-full max-h-[190px] w-auto h-auto object-contain"
                 />
+                <p className="mt-1.5 font-mono text-[0.75rem] text-[var(--tk-text-secondary)] text-center break-all select-all">
+                  {ticket.barcodeValue}
+                </p>
+              </>
+            ) : ticket.thumbnailDataUrl ? (
+              <img
+                src={ticket.thumbnailDataUrl}
+                alt={`Originele weergave van ${ticket.title}`}
+                referrerPolicy="no-referrer"
+                className="max-h-[190px] w-auto object-contain rounded-[12px]"
+              />
+            ) : (
+              <div className="py-10 text-center text-[0.875rem] text-[var(--tk-text-secondary)]">
+                Geen QR-code beschikbaar
               </div>
-              <p className="mt-3 font-mono text-[0.8125rem] text-[var(--tk-text-secondary)] text-center break-all select-all">
-                {ticket.barcodeValue}
-              </p>
-            </>
-          ) : ticket.thumbnailDataUrl ? (
-            <img
-              src={ticket.thumbnailDataUrl}
-              alt={`Originele weergave van ${ticket.title}`}
-              referrerPolicy="no-referrer"
-              className="max-h-[300px] w-auto object-contain rounded-[12px]"
-            />
-          ) : (
-            <div className="py-12 text-center text-[0.875rem] text-[var(--tk-text-secondary)]">
-              Geen QR-code beschikbaar
+            )}
+          </section>
+
+          {/* Compact gray link below QR card */}
+          {ticket.originalFile && (
+            <div className="mt-1 text-center">
+              <button
+                type="button"
+                onClick={() => onOpenOriginal(ticket)}
+                className="min-h-[36px] px-3 text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)]"
+              >
+                Open volledig origineel
+              </button>
             </div>
           )}
-        </section>
 
-        {/* Gray link below QR card */}
-        {ticket.originalFile && (
-          <div className="mt-2 text-center">
-            <button
-              type="button"
-              onClick={() => onOpenOriginal(ticket)}
-              className="min-h-[44px] px-3 text-[0.875rem] font-medium text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)]"
+          {/* Text tab switcher when multiple tickets belong to this event */}
+          {totalInGroup > 1 && (
+            <div
+              role="tablist"
+              aria-label="Tickets voor dit evenement"
+              className="mt-1 flex items-center justify-center gap-6 border-b border-[var(--tk-border)]"
             >
-              Open volledig origineel
-            </button>
-          </div>
-        )}
+              {group.tickets.map((item, idx) => {
+                const active = idx === safeIndex;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setActiveIndex(idx)}
+                    className={`min-h-[40px] px-2 text-[0.875rem] border-b-2 transition-colors ${
+                      active
+                        ? 'border-[var(--tk-primary-ink)] text-[var(--tk-text)] font-semibold'
+                        : 'border-transparent text-[var(--tk-text-secondary)] font-medium hover:text-[var(--tk-text)]'
+                    }`}
+                  >
+                    Ticket {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-        {/* Text tab switcher when multiple tickets belong to this event */}
-        {totalInGroup > 1 && (
-          <div
-            role="tablist"
-            aria-label="Tickets voor dit evenement"
-            className="mt-4 flex items-center justify-center gap-6 border-b border-[var(--tk-border)]"
-          >
-            {group.tickets.map((item, idx) => {
-              const active = idx === safeIndex;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setActiveIndex(idx)}
-                  className={`min-h-[44px] px-2 text-[0.9375rem] border-b-2 transition-colors ${
-                    active
-                      ? 'border-[var(--tk-primary-ink)] text-[var(--tk-text)] font-semibold'
-                      : 'border-transparent text-[var(--tk-text-secondary)] font-medium hover:text-[var(--tk-text)]'
-                  }`}
-                >
-                  Ticket {idx + 1}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Venue + Google Maps route icon */}
-        {(ticket.venue || ticket.address) && (
-          <div className="mt-6 py-3.5 border-b border-[var(--tk-border)] flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[1rem] font-semibold text-[var(--tk-text)] truncate">
-                {ticket.venue || ticket.address}
-              </div>
-              {ticket.venue && ticket.address && (
-                <div className="text-[0.875rem] text-[var(--tk-text-secondary)] truncate mt-0.5">
-                  {ticket.address}
+          {/* Venue + Google Maps route icon */}
+          {(ticket.venue || ticket.address) && (
+            <div className="mt-2 py-2 border-b border-[var(--tk-border)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[0.9375rem] font-semibold text-[var(--tk-text)] truncate">
+                  {ticket.venue || ticket.address}
                 </div>
+                {ticket.venue && ticket.address && (
+                  <div className="text-[0.8125rem] text-[var(--tk-text-secondary)] truncate">
+                    {ticket.address}
+                  </div>
+                )}
+              </div>
+              {mapsUrl && (
+                <a
+                  href={mapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Route openen in Google Maps"
+                  className="min-h-[44px] min-w-[44px] -mr-1.5 flex items-center justify-center rounded-[12px] text-[var(--tk-primary-ink)] hover:bg-[var(--tk-primary-soft)] shrink-0"
+                >
+                  <Navigation className="w-[20px] h-[20px]" strokeWidth={1.8} aria-hidden="true" />
+                </a>
               )}
             </div>
-            {mapsUrl && (
-              <a
-                href={mapsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Route openen in Google Maps"
-                className="min-h-[44px] min-w-[44px] -mr-1.5 flex items-center justify-center rounded-[12px] text-[var(--tk-primary-ink)] hover:bg-[var(--tk-primary-soft)] shrink-0"
-              >
-                <Navigation className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
-              </a>
-            )}
-          </div>
-        )}
-
-        {/* Three detail rows: Personen, Boekingsnummer, Prijs */}
-        <dl className="divide-y divide-[var(--tk-border)] border-b border-[var(--tk-border)]">
-          <div className="py-3.5 flex items-center justify-between gap-4">
-            <dt className="text-[0.8125rem] text-[var(--tk-text-secondary)]">Personen</dt>
-            <dd className="text-[0.9375rem] font-medium text-[var(--tk-text)] text-right">
-              {peopleDisplay}
-            </dd>
-          </div>
-          <div className="py-3.5 flex items-center justify-between gap-4">
-            <dt className="text-[0.8125rem] text-[var(--tk-text-secondary)]">Boekingsnummer</dt>
-            <dd className="text-[0.9375rem] font-medium text-[var(--tk-text)] font-mono text-right break-all">
-              {ticket.bookingRef || '—'}
-            </dd>
-          </div>
-          <div className="py-3.5 flex items-center justify-between gap-4">
-            <dt className="text-[0.8125rem] text-[var(--tk-text-secondary)]">Prijs</dt>
-            <dd className="text-[0.9375rem] font-medium text-[var(--tk-text)] tabular-nums text-right">
-              {ticket.price || '—'}
-            </dd>
-          </div>
-          {ticket.note && (
-            <div className="py-3.5 flex items-start justify-between gap-4">
-              <dt className="text-[0.8125rem] text-[var(--tk-text-secondary)] shrink-0">Notitie</dt>
-              <dd className="text-[0.9375rem] text-[var(--tk-text)] text-right">{ticket.note}</dd>
-            </div>
           )}
-        </dl>
 
-        {/* Two action buttons: In agenda & Delen */}
-        <div className="mt-6 grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={() => onAddToCalendar(ticket)}
-            className="min-h-[48px] px-4 rounded-[12px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold text-[0.9375rem] inline-flex items-center justify-center gap-2"
-          >
-            <CalendarPlus className="w-[20px] h-[20px]" strokeWidth={1.8} aria-hidden="true" />
-            <span>In agenda</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleShare}
-            className="min-h-[48px] px-4 rounded-[12px] bg-[var(--tk-surface-muted)] text-[var(--tk-text)] font-semibold text-[0.9375rem] inline-flex items-center justify-center gap-2"
-          >
-            <Share2 className="w-[20px] h-[20px]" strokeWidth={1.8} aria-hidden="true" />
-            <span>Delen</span>
-          </button>
+          {/* Three compact detail rows */}
+          <dl className="divide-y divide-[var(--tk-border)] border-b border-[var(--tk-border)]">
+            <div className="py-2 flex items-center justify-between gap-4">
+              <dt className="text-[0.8125rem] text-[var(--tk-text-secondary)]">Personen</dt>
+              <dd className="text-[0.875rem] font-medium text-[var(--tk-text)] text-right">
+                {peopleDisplay}
+              </dd>
+            </div>
+            <div className="py-2 flex items-center justify-between gap-4">
+              <dt className="text-[0.8125rem] text-[var(--tk-text-secondary)]">Boekingsnummer</dt>
+              <dd className="text-[0.875rem] font-medium text-[var(--tk-text)] font-mono text-right break-all">
+                {ticket.bookingRef || '—'}
+              </dd>
+            </div>
+            <div className="py-2 flex items-center justify-between gap-4">
+              <dt className="text-[0.8125rem] text-[var(--tk-text-secondary)]">Prijs</dt>
+              <dd className="text-[0.875rem] font-medium text-[var(--tk-text)] tabular-nums text-right">
+                {ticket.price || '—'}
+              </dd>
+            </div>
+            {ticket.note && (
+              <div className="py-2 flex items-start justify-between gap-4">
+                <dt className="text-[0.8125rem] text-[var(--tk-text-secondary)] shrink-0">Notitie</dt>
+                <dd className="text-[0.875rem] text-[var(--tk-text)] text-right">{ticket.note}</dd>
+              </div>
+            )}
+          </dl>
         </div>
 
-        {shareFeedback && (
-          <p
-            role="status"
-            className="mt-3 text-center text-[0.8125rem] text-[var(--tk-text-secondary)]"
-          >
-            {shareFeedback}
-          </p>
-        )}
+        {/* Bottom action buttons: In agenda & Delen */}
+        <div className="pt-3">
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => onAddToCalendar(ticket)}
+              className="min-h-[44px] px-4 rounded-[12px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold text-[0.9375rem] inline-flex items-center justify-center gap-2"
+            >
+              <CalendarPlus className="w-[18px] h-[18px]" strokeWidth={1.8} aria-hidden="true" />
+              <span>In agenda</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleShare}
+              className="min-h-[44px] px-4 rounded-[12px] bg-[var(--tk-surface-muted)] text-[var(--tk-text)] font-semibold text-[0.9375rem] inline-flex items-center justify-center gap-2"
+            >
+              <Share2 className="w-[18px] h-[18px]" strokeWidth={1.8} aria-hidden="true" />
+              <span>Delen</span>
+            </button>
+          </div>
+
+          {shareFeedback && (
+            <p
+              role="status"
+              className="mt-2 text-center text-[0.8125rem] text-[var(--tk-text-secondary)]"
+            >
+              {shareFeedback}
+            </p>
+          )}
+        </div>
       </main>
 
       {/* Delete confirmation dialog */}

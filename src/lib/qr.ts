@@ -201,6 +201,21 @@ export function renderBarcodeToCanvas(
   }
 }
 
+export function renderBarcodeToDataUrl(
+  value: string,
+  format: BarcodeFormat = 'QR_CODE',
+): string | null {
+  if (!value.trim()) return null;
+  const canvas = document.createElement('canvas');
+  const ok = renderBarcodeToCanvas(canvas, value, format);
+  if (!ok || canvas.width === 0 || canvas.height === 0) return null;
+  try {
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
+
 export async function renderBarcodeToPngBlob(
   value: string,
   format: BarcodeFormat = 'QR_CODE',
