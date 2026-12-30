@@ -153,6 +153,7 @@ export interface AppSettings {
   autoAddToCalendarDefault: boolean;
   calendarExportMethod: 'google' | 'ics';
   preferredCalendarId: string;
+  geminiApiKey?: string;
   notifiedKeys: string[];
 }
 

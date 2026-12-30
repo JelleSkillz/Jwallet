@@ -40,7 +40,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showPinSetup, setShowPinSetup] = useState(false);
   const [pinInput, setPinInput] = useState('');
+  const [apiKeyInput, setApiKeyInput] = useState(settings.geminiApiKey || '');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setApiKeyInput(settings.geminiApiKey || '');
+    }
+  }, [open, settings.geminiApiKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -419,6 +426,64 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </button>
               </form>
             )}
+          </section>
+
+          {/* AI (Slim inlezen) */}
+          <section
+            aria-labelledby="settings-ai-heading"
+            className="pt-5 border-t border-[var(--tk-border)] space-y-2.5"
+          >
+            <h3
+              id="settings-ai-heading"
+              className="text-[0.8125rem] font-semibold text-[var(--tk-text-secondary)] uppercase tracking-wide"
+            >
+              AI (Slim inlezen)
+            </h3>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setErrorMessage(null);
+                await onUpdateSettings({
+                  ...settings,
+                  geminiApiKey: apiKeyInput.trim() || undefined,
+                });
+                setStatusMessage(
+                  apiKeyInput.trim()
+                    ? 'Gemini API-sleutel lokaal bewaard.'
+                    : 'Gemini API-sleutel gewist.',
+                );
+              }}
+              className="space-y-2"
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder="AIza..."
+                  aria-label="Gemini API-sleutel"
+                  className="flex-1 min-h-[44px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] font-mono text-[0.875rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[44px] px-4 rounded-[12px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] text-[0.875rem] font-semibold shrink-0"
+                >
+                  Bewaar
+                </button>
+              </div>
+              <p className="text-[0.8125rem] text-[var(--tk-text-secondary)] leading-relaxed">
+                Blijft lokaal op dit toestel. Gratis sleutel via{' '}
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline text-[var(--tk-primary-ink)]"
+                >
+                  aistudio.google.com/apikey
+                </a>
+                .
+              </p>
+            </form>
           </section>
 
           {/* Hulp: Gmail-uitleg */}

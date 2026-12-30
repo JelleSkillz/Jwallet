@@ -848,6 +848,7 @@ export default function App() {
         existingTicket={editingTicket}
         initialNotice={draftNotice}
         defaultAddToCalendar={settings.autoAddToCalendarDefault}
+        geminiApiKey={settings.geminiApiKey}
         onClose={() => {
           setConfirmOpen(false);
           setActiveDraft(null);

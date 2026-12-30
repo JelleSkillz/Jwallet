@@ -18,6 +18,7 @@ interface ConfirmTicketModalProps {
   existingTicket?: Ticket | null;
   initialNotice?: string;
   defaultAddToCalendar: boolean;
+  geminiApiKey?: string;
   multiTicketCount?: number;
   onClose: () => void;
   onSave: (
@@ -67,6 +68,7 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
   draft,
   existingTicket,
   defaultAddToCalendar,
+  geminiApiKey,
   multiTicketCount = 1,
   onClose,
   onSave,
@@ -168,6 +170,7 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
       const aiData = await parseTicketWithAI({
         originalFile: draft.originalFile,
         extractedText: draft.rawText,
+        apiKey: geminiApiKey,
       });
 
       const nextTitle = aiData.titel?.trim() || title;
