@@ -11,6 +11,12 @@ export interface AiParsedTicketResult {
   boekingsnummer: string;
 }
 
+const GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+];
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -22,6 +28,61 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(blob);
   });
+}
+
+function resolveMimeType(file?: StoredOriginalFile): string | undefined {
+  if (!file) return undefined;
+  if (file.mimeType && file.mimeType !== 'application/octet-stream') {
+    return file.mimeType;
+  }
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return file.mimeType || undefined;
+}
+
+async function callGeminiModel(
+  model: string,
+  apiKey: string,
+  body: object,
+): Promise<{ok: true; data: AiParsedTicketResult} | {ok: false; status: number; detail: string}> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+    apiKey,
+  )}`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const errJson = (await response.json()) as {error?: {message?: string}};
+      detail = errJson.error?.message || '';
+    } catch {
+      detail = await response.text().catch(() => '');
+    }
+    return {ok: false, status: response.status, detail: detail.slice(0, 180)};
+  }
+
+  const json = (await response.json()) as {
+    candidates?: Array<{content?: {parts?: Array<{text?: string}>}}>;
+  };
+  const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  if (!rawText) {
+    return {ok: false, status: 502, detail: 'Leeg antwoord van Gemini.'};
+  }
+
+  const cleanedJson = rawText
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  return {ok: true, data: JSON.parse(cleanedJson) as AiParsedTicketResult};
 }
 
 async function parseDirectlyWithGemini(params: {
@@ -57,83 +118,78 @@ async function parseDirectlyWithGemini(params: {
       textHint,
   });
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-    params.apiKey.trim(),
-  )}`;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [
-          {
-            text: 'Je bent een nauwkeurige Belgisch-Nederlandse ticketlezer. Extraheer enkel feitelijke ticketgegevens in exact het opgegeven JSON-schema.',
+  const body = {
+    systemInstruction: {
+      parts: [
+        {
+          text: 'Je bent een nauwkeurige Belgisch-Nederlandse ticketlezer. Extraheer enkel feitelijke ticketgegevens in exact het opgegeven JSON-schema.',
+        },
+      ],
+    },
+    contents: [{role: 'user', parts}],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          titel: {type: 'STRING', description: 'Naam van het evenement, rit of vlucht'},
+          startdatum_tijd: {
+            type: 'STRING',
+            description: 'Startdatum en uur in ISO-formaat YYYY-MM-DDTHH:mm',
           },
+          einddatum_tijd: {
+            type: 'STRING',
+            description: 'Einddatum en uur in ISO-formaat YYYY-MM-DDTHH:mm indien vermeld',
+          },
+          locatie: {type: 'STRING', description: 'Naam van zaal, museum, stadion of station'},
+          adres: {type: 'STRING', description: 'Straat, stad of volledig adres'},
+          zitplaats: {type: 'STRING', description: 'Rij, stoel, vak, rijtuig of staanplaats'},
+          prijs: {type: 'STRING', description: 'Ticketprijs indien vermeld, bv. € 45,00'},
+          boekingsnummer: {type: 'STRING', description: 'Ordernummer, reservatiecode of PNR'},
+        },
+        required: [
+          'titel',
+          'startdatum_tijd',
+          'einddatum_tijd',
+          'locatie',
+          'adres',
+          'zitplaats',
+          'prijs',
+          'boekingsnummer',
         ],
       },
-      contents: [{role: 'user', parts}],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'OBJECT',
-          properties: {
-            titel: {type: 'STRING', description: 'Naam van het evenement, rit of vlucht'},
-            startdatum_tijd: {
-              type: 'STRING',
-              description: 'Startdatum en uur in ISO-formaat YYYY-MM-DDTHH:mm',
-            },
-            einddatum_tijd: {
-              type: 'STRING',
-              description: 'Einddatum en uur in ISO-formaat YYYY-MM-DDTHH:mm indien vermeld',
-            },
-            locatie: {type: 'STRING', description: 'Naam van zaal, museum, stadion of station'},
-            adres: {type: 'STRING', description: 'Straat, stad of volledig adres'},
-            zitplaats: {type: 'STRING', description: 'Rij, stoel, vak, rijtuig of staanplaats'},
-            prijs: {type: 'STRING', description: 'Ticketprijs indien vermeld, bv. € 45,00'},
-            boekingsnummer: {type: 'STRING', description: 'Ordernummer, reservatiecode of PNR'},
-          },
-          required: [
-            'titel',
-            'startdatum_tijd',
-            'einddatum_tijd',
-            'locatie',
-            'adres',
-            'zitplaats',
-            'prijs',
-            'boekingsnummer',
-          ],
-        },
-      },
-    }),
-  });
+    },
+  };
 
-  if (!response.ok) {
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
+  let lastStatus = 0;
+  let lastDetail = '';
+
+  for (const model of GEMINI_MODELS) {
+    const res = await callGeminiModel(model, params.apiKey.trim(), body);
+    if (res.ok) return res.data;
+
+    lastStatus = res.status;
+    lastDetail = res.detail;
+
+    // Invalid key / permission error won't be fixed by trying another model
+    if (res.status === 401 || res.status === 403) {
       throw new Error(
-        'Je Gemini API-sleutel is ongeldig of heeft geen toegang. Controleer hem in Instellingen → AI.',
+        `Gemini API-sleutel geweigerd (HTTP ${res.status})${res.detail ? `: ${res.detail}` : ''}`,
       );
     }
-    if (response.status === 429) {
-      throw new Error('Te veel AI-aanvragen op dit moment. Probeer straks opnieuw.');
+    // Retry next model on 404 (model unavailable), 429 (quota), or 5xx (overloaded)
+    if (res.status === 404 || res.status === 429 || res.status >= 500) {
+      continue;
     }
-    throw new Error('Slim inlezen met AI is niet gelukt. Controleer je verbinding.');
+    break;
   }
 
-  const json = (await response.json()) as {
-    candidates?: Array<{content?: {parts?: Array<{text?: string}>}}>;
-  };
-  const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-  if (!rawText) {
-    throw new Error('Google AI gaf geen leesbaar resultaat terug.');
+  if (lastStatus === 429) {
+    throw new Error('AI-limiet bereikt (HTTP 429). Probeer straks opnieuw.');
   }
-
-  const cleanedJson = rawText
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-
-  return JSON.parse(cleanedJson) as AiParsedTicketResult;
+  throw new Error(
+    `AI-fout (HTTP ${lastStatus || 'netwerk'})${lastDetail ? `: ${lastDetail}` : ''}`,
+  );
 }
 
 /**
@@ -151,7 +207,7 @@ export async function parseTicketWithAI(params: {
 
   if (params.originalFile?.blob) {
     base64Data = await blobToBase64(params.originalFile.blob);
-    mimeType = params.originalFile.mimeType;
+    mimeType = resolveMimeType(params.originalFile);
   }
 
   if (params.apiKey?.trim()) {
