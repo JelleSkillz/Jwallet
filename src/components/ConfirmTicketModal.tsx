@@ -1,17 +1,8 @@
-import React, {useEffect, useState} from 'react';
-import {
-  AlertTriangle,
-  CalendarPlus,
-  Check,
-  Loader2,
-  QrCode,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {ChevronDown, ChevronUp, Loader2, QrCode, Sparkles, X} from 'lucide-react';
 import {parseTicketWithAI} from '../lib/ai';
 import {findDuplicateTicket} from '../lib/db';
-import {detectCategoryByKeywords, shouldOfferAiFallback} from '../lib/parse';
-import {formatLabel} from '../lib/qr';
+import {detectCategoryByKeywords} from '../lib/parse';
 import {
   CATEGORIES,
   type BarcodeFormat,
@@ -19,7 +10,6 @@ import {
   type Ticket,
   type TicketCategory,
 } from '../types';
-import {CategoryIcon} from './CategoryIcon';
 
 interface ConfirmTicketModalProps {
   open: boolean;
@@ -28,21 +18,56 @@ interface ConfirmTicketModalProps {
   existingTicket?: Ticket | null;
   initialNotice?: string;
   defaultAddToCalendar: boolean;
+  multiTicketCount?: number;
   onClose: () => void;
   onSave: (
     ticket: Ticket,
-    options: {addToCalendar: boolean; updateExistingCalendarEvent: boolean},
+    options: {addToCalendar: boolean; updateExistingCalendarEvent: boolean; saveAll?: boolean},
   ) => Promise<void>;
   onOpenExistingDuplicate?: (ticket: Ticket) => void;
 }
+
+interface ToggleSwitchProps {
+  id: string;
+  label: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}
+
+const ToggleSwitch: React.FC<ToggleSwitchProps> = ({id, label, checked, onChange}) => (
+  <div className="min-h-[44px] flex items-center justify-between gap-3 py-1">
+    <label htmlFor={id} className="text-[0.9375rem] font-medium text-[var(--tk-text)] select-none">
+      {label}
+    </label>
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tk-primary-ink)] ${
+        checked ? 'bg-[var(--tk-primary)]' : 'bg-[#D1D5DB]'
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`inline-block h-[22px] w-[22px] rounded-full transition-transform ${
+          checked
+            ? 'translate-x-[23px] bg-[var(--tk-primary-ink)]'
+            : 'translate-x-[3px] bg-white'
+        }`}
+      />
+    </button>
+  </div>
+);
 
 export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
   open,
   mode,
   draft,
   existingTicket,
-  initialNotice,
   defaultAddToCalendar,
+  multiTicketCount = 1,
   onClose,
   onSave,
   onOpenExistingDuplicate,
@@ -60,24 +85,29 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
   const [note, setNote] = useState('');
   const [barcodeValue, setBarcodeValue] = useState('');
   const [barcodeFormat, setBarcodeFormat] = useState<BarcodeFormat>('QR_CODE');
+
+  const [saveAllTickets, setSaveAllTickets] = useState(true);
   const [addToCalendar, setAddToCalendar] = useState(defaultAddToCalendar);
   const [updateCalendarEvent, setUpdateCalendarEvent] = useState(true);
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
 
   const [aiBusy, setAiBusy] = useState(false);
-  const [aiDone, setAiDone] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [duplicateTicket, setDuplicateTicket] = useState<Ticket | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const touchStartY = useRef<number | null>(null);
+
   useEffect(() => {
     if (!open) return;
     setAiBusy(false);
-    setAiDone(false);
     setAiError(null);
     setFormError(null);
     setDuplicateTicket(null);
     setCategoryTouched(false);
+    setShowMoreDetails(false);
+    setSaveAllTickets(true);
 
     if (mode === 'edit' && existingTicket) {
       setTitle(existingTicket.title);
@@ -114,17 +144,24 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
     }
   }, [open, mode, draft, existingTicket, defaultAddToCalendar]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, saving, onClose]);
+
   if (!open) return null;
 
-  const canOfferAi =
-    mode === 'create' &&
-    draft !== null &&
-    !aiDone &&
-    (Boolean(draft.originalFile) || Boolean(draft.rawText)) &&
-    shouldOfferAiFallback(draft);
+  const hasQr = Boolean(barcodeValue.trim());
+  const canUseAi =
+    mode === 'create' && draft !== null && (Boolean(draft.originalFile) || Boolean(draft.rawText));
+  const hasMultipleTickets = mode === 'create' && multiTicketCount > 1;
 
   const handleAiFallback = async () => {
-    if (!draft) return;
+    if (!draft || !canUseAi || aiBusy) return;
     setAiBusy(true);
     setAiError(null);
     try {
@@ -155,20 +192,15 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
       setStartDate(nextStart);
       setEndDate(nextEnd);
 
-      // Category stays strictly rule-based (keyword match), NEVER chosen by AI
       if (!categoryTouched && category === 'overig') {
         const keywordCat = detectCategoryByKeywords(
           [nextTitle, nextVenue, nextAddress, draft.rawText || ''].join(' '),
         );
         setCategory(keywordCat);
       }
-
-      setAiDone(true);
     } catch (err) {
       setAiError(
-        err instanceof Error
-          ? err.message
-          : 'Slim inlezen met AI is mislukt. Vul het ticket handmatig aan.',
+        err instanceof Error ? err.message : 'Slim inlezen met AI is niet gelukt.',
       );
     } finally {
       setAiBusy(false);
@@ -181,11 +213,11 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
     setDuplicateTicket(null);
 
     if (!title.trim()) {
-      setFormError('Vul minstens een titel in voor je ticket.');
+      setFormError('Vul een titel in.');
       return;
     }
     if (!startDate.trim()) {
-      setFormError('Kies een datum en uur zodat we je ticket op de juiste plek zetten.');
+      setFormError('Vul een startdatum en uur in.');
       return;
     }
 
@@ -210,7 +242,9 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
         id:
           mode === 'edit' && existingTicket
             ? existingTicket.id
-            : crypto.randomUUID ? crypto.randomUUID() : `tk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            : crypto.randomUUID
+              ? crypto.randomUUID()
+              : `tk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         title: title.trim(),
         category,
         startDate: startDate.trim(),
@@ -223,8 +257,7 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
         note: note.trim() || undefined,
         barcodeValue: barcodeValue.trim() || undefined,
         barcodeFormat: barcodeValue.trim() ? barcodeFormat : undefined,
-        originalFile:
-          mode === 'edit' ? existingTicket?.originalFile : draft?.originalFile,
+        originalFile: mode === 'edit' ? existingTicket?.originalFile : draft?.originalFile,
         thumbnailDataUrl:
           mode === 'edit' ? existingTicket?.thumbnailDataUrl : draft?.thumbnailDataUrl,
         calendarEventId: mode === 'edit' ? existingTicket?.calendarEventId : undefined,
@@ -237,463 +270,406 @@ export const ConfirmTicketModal: React.FC<ConfirmTicketModalProps> = ({
         addToCalendar: mode === 'create' && addToCalendar,
         updateExistingCalendarEvent:
           mode === 'edit' && Boolean(existingTicket?.calendarEventId) && updateCalendarEvent,
+        saveAll: hasMultipleTickets ? saveAllTickets : false,
       });
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Opslaan mislukt. Probeer opnieuw.',
-      );
+      setFormError(err instanceof Error ? err.message : 'Bewaren mislukt.');
     } finally {
       setSaving(false);
     }
   };
 
-  const titleNeedsCheck =
-    mode === 'create' && draft && (!draft.title.value || draft.title.confidence === 'laag') && !aiDone;
-  const dateNeedsCheck =
-    mode === 'create' &&
-    draft &&
-    (!draft.startDate.value || draft.startDate.confidence === 'laag') &&
-    !aiDone;
+  const saveLabel =
+    mode === 'edit'
+      ? 'Ticket bewaren'
+      : hasMultipleTickets && saveAllTickets
+        ? `${multiTicketCount} tickets bewaren`
+        : 'Ticket bewaren';
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 tk-backdrop-enter"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="confirm-ticket-heading"
+      aria-labelledby="confirm-ticket-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
     >
-      <div className="w-full sm:max-w-lg max-h-[94dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#161B22] border-t sm:border border-slate-200 dark:border-[#262D38] shadow-2xl overflow-hidden">
-        {/* Sticky header */}
-        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-100 dark:border-[#242B35] shrink-0">
-          <div>
+      <div
+        className="w-full sm:max-w-lg max-h-[92vh] rounded-t-[24px] sm:rounded-[24px] bg-white flex flex-col overflow-hidden tk-sheet-enter"
+        onTouchStart={(e) => {
+          touchStartY.current = e.touches[0]?.clientY ?? null;
+        }}
+        onTouchEnd={(e) => {
+          if (touchStartY.current === null || saving) return;
+          const endY = e.changedTouches[0]?.clientY ?? touchStartY.current;
+          if (endY - touchStartY.current > 96) {
+            onClose();
+          }
+          touchStartY.current = null;
+        }}
+      >
+        {/* Sheet Header */}
+        <div className="px-5 pt-3 pb-3 border-b border-[var(--tk-border)] shrink-0">
+          <div
+            className="w-10 h-1 rounded-full bg-[#E5E7EB] mx-auto mb-3 sm:hidden"
+            aria-hidden="true"
+          />
+          <div className="flex items-center justify-between gap-3">
             <h2
-              id="confirm-ticket-heading"
-              className="text-lg font-bold text-slate-900 dark:text-slate-100"
+              id="confirm-ticket-title"
+              className="text-[1.25rem] font-bold text-[var(--tk-text)]"
             >
               {mode === 'edit' ? 'Ticket bewerken' : 'Ticket controleren'}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {mode === 'edit'
-                ? 'Pas de gegevens aan en bewaar.'
-                : 'Kijk de uitgelezen velden even na vóór je bewaart.'}
-            </p>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={onClose}
+              aria-label="Sluiten"
+              className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-[12px] text-[var(--tk-text-secondary)] hover:bg-[var(--tk-surface-muted)]"
+            >
+              <X className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Sluiten"
-            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
-        {/* Scrollable form body */}
-        <form id="confirm-ticket-form" onSubmit={handleSubmit} className="overflow-y-auto px-5 py-4 space-y-4">
-          {initialNotice && mode === 'create' && (
-            <div className="rounded-2xl bg-slate-100/90 dark:bg-[#1C232D] px-4 py-3 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-              {initialNotice}
-            </div>
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {/* Top row: QR status + 44px AI sparkle icon */}
+          <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--tk-border)]">
+            {hasQr ? (
+              <div
+                className="inline-flex items-center gap-2 text-[0.875rem] font-semibold text-[var(--tk-qr-ok)]"
+                aria-label="QR herkend"
+              >
+                <QrCode className="w-5 h-5" strokeWidth={1.8} aria-hidden="true" />
+                <span>QR herkend</span>
+              </div>
+            ) : (
+              <div
+                className="inline-flex items-center gap-2 text-[0.875rem] font-medium text-[var(--tk-text-secondary)]"
+                aria-label="Geen QR herkend"
+              >
+                <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+                  <QrCode className="w-5 h-5" strokeWidth={1.8} />
+                  <span className="absolute w-6 h-[1.8px] bg-[var(--tk-text-secondary)] -rotate-45 rounded-full" />
+                </span>
+                <span>Geen QR herkend</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={!canUseAi || aiBusy}
+              onClick={handleAiFallback}
+              aria-label="Slim inlezen met AI"
+              className="min-h-[44px] min-w-[44px] -mr-1.5 flex items-center justify-center rounded-[12px] text-[var(--tk-primary-ink)] hover:bg-[var(--tk-primary-soft)] disabled:opacity-30"
+            >
+              {aiBusy ? (
+                <Loader2 className="w-[22px] h-[22px] animate-spin" strokeWidth={1.8} aria-hidden="true" />
+              ) : (
+                <Sparkles className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
+          {aiError && (
+            <p role="alert" className="text-[0.8125rem] font-medium text-[var(--tk-danger)]">
+              {aiError}
+            </p>
           )}
 
-          {/* Duplicate warning */}
+          {formError && (
+            <p role="alert" className="text-[0.8125rem] font-medium text-[var(--tk-danger)]">
+              {formError}
+            </p>
+          )}
+
           {duplicateTicket && (
             <div
               role="alert"
-              className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 p-4 space-y-2.5"
+              className="py-2.5 border-y border-[var(--tk-border)] flex items-center justify-between gap-3"
             >
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div className="text-sm text-amber-950 dark:text-amber-100">
-                  <p className="font-bold">Dit ticket heb je al</p>
-                  <p className="mt-0.5 text-amber-800 dark:text-amber-200">
-                    Dezelfde QR-code of hetzelfde boekingsnummer staat al bij{' '}
-                    <strong>{duplicateTicket.title}</strong>.
-                  </p>
-                </div>
-              </div>
+              <span className="text-[0.875rem] text-[var(--tk-danger)] font-medium">
+                Ticket bestaat al ({duplicateTicket.title})
+              </span>
               {onOpenExistingDuplicate && (
                 <button
                   type="button"
                   onClick={() => onOpenExistingDuplicate(duplicateTicket)}
-                  className="min-h-[44px] px-4 rounded-xl bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700 transition-colors"
+                  className="min-h-[44px] px-3 text-[0.875rem] font-semibold text-[var(--tk-primary-ink)] shrink-0"
                 >
-                  Open bestaand ticket
+                  Openen
                 </button>
               )}
             </div>
           )}
 
-          {/* Optional Gemini AI fallback: ONLY when title/date missing or low confidence */}
-          {canOfferAi && (
-            <div className="rounded-2xl border border-slate-200 dark:border-[#2A3340] bg-slate-50 dark:bg-[#1B222C] p-4 space-y-2.5">
-              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-                Dit ticket wordt naar Google AI gestuurd.
-              </p>
-              <button
-                type="button"
-                disabled={aiBusy}
-                onClick={handleAiFallback}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-semibold inline-flex items-center justify-center gap-2 hover:opacity-90 transition-opacity disabled:opacity-60"
-              >
-                {aiBusy ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>Gegevens worden uitgelezen...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" aria-hidden="true" />
-                    <span>Slim inlezen met AI</span>
-                  </>
-                )}
-              </button>
-              {aiError && (
-                <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 font-medium">
-                  {aiError}
-                </p>
-              )}
-            </div>
-          )}
+          {/* Switches */}
+          <div className="space-y-1">
+            {hasMultipleTickets && (
+              <ToggleSwitch
+                id="switch-save-all"
+                label={`Alle ${multiTicketCount} tickets bewaren`}
+                checked={saveAllTickets}
+                onChange={setSaveAllTickets}
+              />
+            )}
 
-          {aiDone && (
-            <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-              <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Velden aangevuld met AI — controleer even of alles klopt.</span>
-            </div>
-          )}
+            {mode === 'create' ? (
+              <ToggleSwitch
+                id="switch-calendar"
+                label="In agenda zetten"
+                checked={addToCalendar}
+                onChange={setAddToCalendar}
+              />
+            ) : existingTicket?.calendarEventId ? (
+              <ToggleSwitch
+                id="switch-calendar-update"
+                label="Agenda-afspraak bijwerken"
+                checked={updateCalendarEvent}
+                onChange={setUpdateCalendarEvent}
+              />
+            ) : null}
+          </div>
 
-          {/* Thumbnail + barcode summary */}
-          {(draft?.thumbnailDataUrl || barcodeValue) && (
-            <div className="flex items-center gap-3.5 py-2 border-b border-slate-100 dark:border-[#242B35]">
-              {draft?.thumbnailDataUrl && (
-                <img
-                  src={draft.thumbnailDataUrl}
-                  alt="Voorbeeld van ticket"
-                  referrerPolicy="no-referrer"
-                  className="w-12 h-14 object-cover rounded-lg border border-slate-200 dark:border-slate-700 shrink-0 bg-white"
-                />
-              )}
-              <div className="min-w-0 flex-1 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
-                  <QrCode className="w-4 h-4 text-[#1A56DB] dark:text-[#60A5FA]" aria-hidden="true" />
-                  <span>
-                    {barcodeValue
-                      ? `${formatLabel(barcodeFormat)} herkend`
-                      : 'Geen barcode gevonden (origineel blijft bewaard)'}
-                  </span>
-                </div>
-                {barcodeValue && (
-                  <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {barcodeValue}
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Title */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
+          {/* Primary borderless light-gray fields */}
+          <div className="space-y-3">
+            <div>
               <label
                 htmlFor="ticket-title"
-                className="text-sm font-semibold text-slate-800 dark:text-slate-200"
+                className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
               >
                 Titel *
               </label>
-              {titleNeedsCheck && (
-                <span className="text-xs text-amber-700 dark:text-amber-400 font-medium">
-                  Controleer even
-                </span>
-              )}
+              <input
+                id="ticket-title"
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Naam van evenement"
+                className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+              />
             </div>
-            <input
-              id="ticket-title"
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="bv. Stromae, Kinepolis, NMBS Antwerpen → Brussel"
-              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 text-base focus:outline-none focus:border-[#1A56DB]"
-            />
-          </div>
 
-          {/* Category selector */}
-          <div>
-            <span className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2">
-              Categorie
-            </span>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {CATEGORIES.map((cat) => {
-                const selected = category === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => {
-                      setCategory(cat.id);
-                      setCategoryTouched(true);
-                    }}
-                    className={`min-h-[46px] px-3 py-2 rounded-xl border text-left flex items-center gap-2.5 text-sm font-medium transition-colors ${
-                      selected
-                        ? 'border-[#1A56DB] bg-[#EFF6FF] dark:bg-[#1A56DB]/20 text-slate-950 dark:text-white'
-                        : 'border-slate-200 dark:border-[#2A3340] bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1C232D]'
-                    }`}
-                  >
-                    <span style={{color: cat.color}} className="shrink-0">
-                      <CategoryIcon category={cat.id} className="w-4 h-4" />
-                    </span>
-                    <span className="truncate">{cat.shortLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Start & End Date */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="ticket-start"
-                  className="text-sm font-semibold text-slate-800 dark:text-slate-200"
-                >
-                  Startdatum en uur *
-                </label>
-                {dateNeedsCheck && (
-                  <span className="text-xs text-amber-700 dark:text-amber-400 font-medium">
-                    Controleer even
-                  </span>
-                )}
-              </div>
+              <label
+                htmlFor="ticket-start"
+                className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
+              >
+                Start *
+              </label>
               <input
                 id="ticket-start"
                 type="datetime-local"
                 required
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 font-mono text-sm tabular-nums focus:outline-none focus:border-[#1A56DB]"
+                className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] tabular-nums focus:outline-none"
               />
             </div>
 
-            <div>
-              <label
-                htmlFor="ticket-end"
-                className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
-              >
-                Einde (optioneel)
-              </label>
-              <input
-                id="ticket-end"
-                type="datetime-local"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 font-mono text-sm tabular-nums focus:outline-none focus:border-[#1A56DB]"
-              />
-            </div>
-          </div>
-
-          {/* Venue & Address */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label
                 htmlFor="ticket-venue"
-                className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
+                className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
               >
-                Plaats / locatie
+                Plaats
               </label>
               <input
                 id="ticket-venue"
                 type="text"
                 value={venue}
                 onChange={(e) => setVenue(e.target.value)}
-                placeholder="bv. Ancienne Belgique"
-                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 text-base focus:outline-none focus:border-[#1A56DB]"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="ticket-address"
-                className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
-              >
-                Adres (voor Google Maps)
-              </label>
-              <input
-                id="ticket-address"
-                type="text"
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="bv. Anspachlaan 110, Brussel"
-                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 text-base focus:outline-none focus:border-[#1A56DB]"
+                placeholder="Zaal, stadion of station"
+                className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Seat, BookingRef, Price */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label
-                htmlFor="ticket-seat"
-                className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
-              >
-                Zitplaats
-              </label>
-              <input
-                id="ticket-seat"
-                type="text"
-                value={seat}
-                onChange={(e) => setSeat(e.target.value)}
-                placeholder="bv. Rij 8, Stoel 14"
-                className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-[#1A56DB]"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="ticket-ref"
-                className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
-              >
-                Boekingsnummer
-              </label>
-              <input
-                id="ticket-ref"
-                type="text"
-                value={bookingRef}
-                onChange={(e) => setBookingRef(e.target.value)}
-                placeholder="bv. TM-948271"
-                className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 font-mono text-sm focus:outline-none focus:border-[#1A56DB]"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="ticket-price"
-                className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
-              >
-                Prijs
-              </label>
-              <input
-                id="ticket-price"
-                type="text"
-                value={price}
-                onChange={(e) => setPrice(e.target.value)}
-                placeholder="bv. € 45,00"
-                className="w-full min-h-[46px] px-3 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 font-mono text-sm focus:outline-none focus:border-[#1A56DB]"
-              />
-            </div>
-          </div>
-
-          {/* Personal Note */}
+          {/* Collapsible "Meer details" */}
           <div>
-            <label
-              htmlFor="ticket-note"
-              className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
+            <button
+              type="button"
+              aria-expanded={showMoreDetails}
+              onClick={() => setShowMoreDetails((v) => !v)}
+              className="min-h-[44px] w-full flex items-center justify-between text-[0.875rem] font-medium text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)]"
             >
-              Notitie (optioneel)
-            </label>
-            <input
-              id="ticket-note"
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="bv. Afspraak om 19u aan de hoofdingang"
-              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 text-base focus:outline-none focus:border-[#1A56DB]"
-            />
+              <span>Meer details</span>
+              {showMoreDetails ? (
+                <ChevronUp className="w-[18px] h-[18px]" strokeWidth={1.8} aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-[18px] h-[18px]" strokeWidth={1.8} aria-hidden="true" />
+              )}
+            </button>
+
+            {showMoreDetails && (
+              <div className="mt-2 space-y-3 pb-1">
+                <div>
+                  <label
+                    htmlFor="ticket-end"
+                    className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
+                  >
+                    Einde
+                  </label>
+                  <input
+                    id="ticket-end"
+                    type="datetime-local"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] tabular-nums focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ticket-address"
+                    className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
+                  >
+                    Adres
+                  </label>
+                  <input
+                    id="ticket-address"
+                    type="text"
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="Straat en stad"
+                    className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="ticket-seat"
+                      className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
+                    >
+                      Zitplaats
+                    </label>
+                    <input
+                      id="ticket-seat"
+                      type="text"
+                      value={seat}
+                      onChange={(e) => setSeat(e.target.value)}
+                      placeholder="Rij, stoel"
+                      className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="ticket-price"
+                      className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
+                    >
+                      Prijs
+                    </label>
+                    <input
+                      id="ticket-price"
+                      type="text"
+                      value={price}
+                      onChange={(e) => setPrice(e.target.value)}
+                      placeholder="€ 45,00"
+                      className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] tabular-nums focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ticket-booking"
+                    className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
+                  >
+                    Boekingsnummer
+                  </label>
+                  <input
+                    id="ticket-booking"
+                    type="text"
+                    value={bookingRef}
+                    onChange={(e) => setBookingRef(e.target.value)}
+                    placeholder="Order- of referentienummer"
+                    className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ticket-note"
+                    className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
+                  >
+                    Notitie
+                  </label>
+                  <textarea
+                    id="ticket-note"
+                    rows={2}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="Persoonlijke notitie"
+                    className="w-full py-3 px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none resize-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ticket-barcode"
+                    className="block text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-1"
+                  >
+                    QR- of barcodewaarde
+                  </label>
+                  <input
+                    id="ticket-barcode"
+                    type="text"
+                    value={barcodeValue}
+                    onChange={(e) => setBarcodeValue(e.target.value)}
+                    placeholder="Code"
+                    className="w-full min-h-[48px] px-3.5 rounded-[12px] bg-[var(--tk-surface-muted)] font-mono text-[0.875rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Manual barcode input when none detected */}
-          {!draft?.barcodeValue && (
-            <div>
-              <label
-                htmlFor="ticket-barcode"
-                className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
-              >
-                QR- of barcodewaarde (optioneel)
-              </label>
-              <input
-                id="ticket-barcode"
-                type="text"
-                value={barcodeValue}
-                onChange={(e) => setBarcodeValue(e.target.value)}
-                placeholder="Code of nummer op het ticket"
-                className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 dark:border-[#2F3947] bg-white dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 font-mono text-sm focus:outline-none focus:border-[#1A56DB]"
-              />
+          {/* Bottom category selector: 6 small text buttons, selected in mint */}
+          <div className="pt-3 border-t border-[var(--tk-border)]">
+            <div className="text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] mb-2">
+              Categorie
             </div>
-          )}
+            <div role="group" aria-label="Categorie" className="flex flex-wrap gap-2">
+              {CATEGORIES.map((cat) => {
+                const selected = category === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setCategory(cat.id);
+                      setCategoryTouched(true);
+                    }}
+                    className={`min-h-[40px] px-3.5 rounded-[12px] text-[0.8125rem] font-medium transition-colors ${
+                      selected
+                        ? 'bg-[var(--tk-secondary)] text-[var(--tk-secondary-ink)] font-semibold'
+                        : 'bg-[var(--tk-surface-muted)] text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)]'
+                    }`}
+                  >
+                    {cat.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          {/* Calendar toggle */}
-          {mode === 'create' ? (
-            <label className="flex items-center justify-between gap-3 pt-2 cursor-pointer min-h-[48px]">
-              <div className="flex items-center gap-3">
-                <CalendarPlus className="w-5 h-5 text-[#1A56DB] dark:text-[#60A5FA] shrink-0" aria-hidden="true" />
-                <div>
-                  <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Meteen in agenda zetten
-                  </span>
-                  <span className="block text-xs text-slate-500 dark:text-slate-400">
-                    Via Google Agenda of als .ics-bestand met herinnering 2u vooraf
-                  </span>
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={addToCalendar}
-                onChange={(e) => setAddToCalendar(e.target.checked)}
-                className="w-5 h-5 accent-[#1A56DB] rounded cursor-pointer"
-              />
-            </label>
-          ) : existingTicket?.calendarEventId ? (
-            <label className="flex items-center justify-between gap-3 pt-2 cursor-pointer min-h-[48px]">
-              <div className="flex items-center gap-3">
-                <CalendarPlus className="w-5 h-5 text-[#1A56DB] dark:text-[#60A5FA] shrink-0" aria-hidden="true" />
-                <div>
-                  <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Afspraak in Google Agenda bijwerken
-                  </span>
-                  <span className="block text-xs text-slate-500 dark:text-slate-400">
-                    We vragen eerst bevestiging voor we je agenda aanpassen
-                  </span>
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={updateCalendarEvent}
-                onChange={(e) => setUpdateCalendarEvent(e.target.checked)}
-                className="w-5 h-5 accent-[#1A56DB] rounded cursor-pointer"
-              />
-            </label>
-          ) : null}
-
-          {formError && (
-            <p role="alert" className="text-sm text-rose-600 dark:text-rose-400 font-medium">
-              {formError}
-            </p>
-          )}
+          {/* Single wide save button (no Cancel button) */}
+          <div className="pt-2 pb-safe sm:pb-2">
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full min-h-[48px] rounded-[12px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold text-[0.9375rem] disabled:opacity-50"
+            >
+              {saving ? 'Bewaren...' : saveLabel}
+            </button>
+          </div>
         </form>
-
-        {/* Sticky footer CTA */}
-        <div className="px-5 py-3.5 pb-safe sm:pb-4 border-t border-slate-100 dark:border-[#242B35] bg-white dark:bg-[#161B22] flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[48px] px-4 rounded-xl border border-slate-200 dark:border-[#2A3340] text-slate-700 dark:text-slate-200 font-semibold text-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-          >
-            Annuleren
-          </button>
-          <button
-            type="submit"
-            form="confirm-ticket-form"
-            disabled={saving}
-            className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#1A56DB] hover:bg-[#1E40AF] text-white font-semibold text-base inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-          >
-            {saving ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                <span>Bewaren...</span>
-              </>
-            ) : (
-              <span>{mode === 'edit' ? 'Wijzigingen bewaren' : 'Bewaren'}</span>
-            )}
-          </button>
-        </div>
       </div>
     </div>
   );

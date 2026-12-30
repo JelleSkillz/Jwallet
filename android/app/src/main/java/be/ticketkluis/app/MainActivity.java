@@ -19,8 +19,6 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void applySystemBarBackground(Configuration config) {
-        boolean isDark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        int bgColor = isDark ? Color.parseColor("#0D1117") : Color.parseColor("#F6F7F9");
-        getWindow().getDecorView().setBackgroundColor(bgColor);
+        getWindow().getDecorView().setBackgroundColor(Color.parseColor("#FFFFFF"));
     }
 }

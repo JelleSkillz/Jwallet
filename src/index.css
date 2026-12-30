@@ -1,15 +1,37 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *, @media (prefers-color-scheme: dark)));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  /* Configurable theme design tokens */
+  --tk-primary: #B9C7F2;
+  --tk-primary-ink: #0F297B;
+  --tk-primary-soft: #EEF2FD;
+  --tk-secondary: #A8DCCB;
+  --tk-secondary-ink: #1B5C46;
+
+  /* Base surface & text tokens */
+  --tk-bg: #FFFFFF;
+  --tk-surface-muted: #F3F4F6;
+  --tk-text: #111827;
+  --tk-text-secondary: #6B7280;
+  --tk-border: #F0F1F3;
+
+  /* Fixed semantic tokens */
+  --tk-qr-ok: #15803D;
+  --tk-danger: #B91C1C;
+  --tk-amber: #D97706;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
+    background-color: var(--tk-bg);
+    color: var(--tk-text);
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -27,50 +49,64 @@
   padding-bottom: max(1rem, env(safe-area-inset-bottom));
 }
 
+/* Sheet open animation (220ms, disabled when prefers-reduced-motion) */
+@keyframes tk-sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes tk-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.tk-sheet-enter {
+  animation: tk-sheet-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.tk-backdrop-enter {
+  animation: tk-fade-in 200ms ease-out both;
+}
+
 /* Official-style Google Sign-In button for on-demand Calendar connection */
 .gsi-material-button {
   -webkit-user-select: none;
   user-select: none;
   background-color: #ffffff;
-  border: 1px solid #cbd5e1;
+  border: 1px solid #E5E7EB;
   border-radius: 12px;
-  color: #0f172a;
+  color: #111827;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 12px;
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   min-height: 48px;
   padding: 10px 18px;
   width: 100%;
-  transition: background-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  transition: background-color 150ms ease;
 }
 
 .gsi-material-button:hover {
-  background-color: #f8fafc;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
-}
-
-.gsi-material-button:active {
-  transform: scale(0.985);
+  background-color: #F9FAFB;
 }
 
 .gsi-material-button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
-}
-
-.dark .gsi-material-button {
-  background-color: #1e293b;
-  border-color: #334155;
-  color: #f8fafc;
-}
-
-.dark .gsi-material-button:hover {
-  background-color: #273549;
 }
 
 @media (prefers-reduced-motion: reduce) {

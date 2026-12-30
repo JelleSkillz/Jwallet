@@ -146,18 +146,22 @@ export interface ParsedTicketDraft {
 
 export interface AppSettings {
   remindersEnabled: boolean;
+  reminderMinutesBefore: number;
   lockEnabled: boolean;
   webAuthnCredentialId?: string;
   pinHash?: string;
   autoAddToCalendarDefault: boolean;
+  calendarExportMethod: 'google' | 'ics';
   preferredCalendarId: string;
   notifiedKeys: string[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   remindersEnabled: false,
+  reminderMinutesBefore: 120,
   lockEnabled: false,
   autoAddToCalendarDefault: true,
+  calendarExportMethod: 'google',
   preferredCalendarId: 'primary',
   notifiedKeys: [],
 };

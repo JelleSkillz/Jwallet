@@ -1,19 +1,17 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Plus, Search, Settings, Ticket as TicketIcon, Trash2, X} from 'lucide-react';
+import {ArrowLeft, Plus, QrCode, Search, Settings, Trash2, X} from 'lucide-react';
 import {AddTicketSheet} from './components/AddTicketSheet';
 import {CalendarConnectModal} from './components/CalendarConnectModal';
 import {CameraScannerModal} from './components/CameraScannerModal';
-import {CategoryIcon} from './components/CategoryIcon';
 import {CleanupModal} from './components/CleanupModal';
 import {ConfirmTicketModal} from './components/ConfirmTicketModal';
 import {LockScreen} from './components/LockScreen';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {OriginalFileModal} from './components/OriginalFileModal';
-import {PWAInstallButton} from './components/PWAInstallButton';
 import {SettingsDrawer} from './components/SettingsDrawer';
 import {TicketCard} from './components/TicketCard';
 import {TicketDetailScreen} from './components/TicketDetailScreen';
-import {initCalendarAuthListener} from './lib/agenda';
+import {downloadTicketIcs, initCalendarAuthListener} from './lib/agenda';
 import {
   consumeSharedTicketPayload,
   deleteTicket,
@@ -38,10 +36,25 @@ import {
   type BarcodeFormat,
   type ParsedTicketDraft,
   type Ticket,
+  type TicketCategory,
   type TicketGroup,
 } from './types';
 
-type ActiveTab = 'komend' | 'vervallen';
+function getMonthHeader(startDateStr: string): {key: string; label: string} {
+  if (!startDateStr) return {key: 'geen-datum', label: 'Zonder datum'};
+  const d = new Date(startDateStr);
+  if (Number.isNaN(d.getTime())) return {key: 'geen-datum', label: 'Zonder datum'};
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const label = new Intl.DateTimeFormat('nl-BE', {
+    month: 'long',
+    year: 'numeric',
+  }).format(d);
+  return {
+    key: `${year}-${month}`,
+    label: label.charAt(0).toUpperCase() + label.slice(1),
+  };
+}
 
 export default function App() {
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -49,11 +62,16 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [unlocked, setUnlocked] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('komend');
+  // Navigation & search state
+  const [showExpiredView, setShowExpiredView] = useState(false);
+  const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchCategory, setSearchCategory] = useState<'all' | TicketCategory>('all');
 
   // Flow states
   const [addSheetOpen, setAddSheetOpen] = useState(false);
+  const [linkSheetOpen, setLinkSheetOpen] = useState(false);
+  const [linkInput, setLinkInput] = useState('');
   const [ingesting, setIngesting] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -75,12 +93,14 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const hiddenFileInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 3400);
+    }, 3200);
   }, []);
 
   const refreshTickets = useCallback(async () => {
@@ -88,6 +108,18 @@ export default function App() {
     setTickets(all);
     return all;
   }, []);
+
+  useEffect(() => {
+    if (searchMode) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 40);
+    }
+  }, [searchMode]);
+
+  useEffect(() => {
+    if (linkSheetOpen) {
+      window.setTimeout(() => linkInputRef.current?.focus(), 80);
+    }
+  }, [linkSheetOpen]);
 
   const handleFileSelected = useCallback(
     async (file: File, extraText?: string) => {
@@ -103,16 +135,12 @@ export default function App() {
         setConfirmOpen(true);
       } catch (err) {
         console.error('Bestand uitlezen mislukt:', err);
-        showToast(
-          'Bestand kon niet worden uitgelezen. Probeer een scherpere foto of vul het ticket handmatig aan.',
-        );
+        showToast('Bestand kon niet worden uitgelezen. Vul het ticket handmatig aan.');
         setAddSheetOpen(false);
         setConfirmMode('create');
         setEditingTicket(null);
         setActiveDraft(createEmptyManualDraft(extraText));
-        setDraftNotice(
-          'Automatisch uitlezen is niet gelukt bij dit bestand. Je kunt het ticket hieronder handmatig invullen.',
-        );
+        setDraftNotice(undefined);
         setConfirmOpen(true);
       } finally {
         setIngesting(false);
@@ -138,7 +166,6 @@ export default function App() {
           setUnlocked(true);
         }
 
-        // Handle incoming Android / PWA Web Share Target files
         const shared = await consumeSharedTicketPayload();
         if (shared && active) {
           const url = new URL(window.location.href);
@@ -153,7 +180,7 @@ export default function App() {
             setConfirmMode('create');
             setEditingTicket(null);
             setActiveDraft(createEmptyManualDraft(extra));
-            setDraftNotice('Gedeelde tekst uitgelezen — kijk de velden even na.');
+            setDraftNotice(undefined);
             setConfirmOpen(true);
           }
         }
@@ -174,7 +201,7 @@ export default function App() {
     };
   }, [handleFileSelected]);
 
-  // Local reminder check on load and every 5 minutes
+  // Local reminder check
   useEffect(() => {
     if (loading || !settings.remindersEnabled || tickets.length === 0) return;
 
@@ -195,7 +222,7 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [loading, tickets, settings]);
 
-  // Split upcoming vs expired automatically (no manual action required)
+  // Split upcoming vs expired automatically
   const {upcomingTickets, expiredTickets} = useMemo(() => {
     const now = new Date();
     const upcoming: Ticket[] = [];
@@ -210,48 +237,59 @@ export default function App() {
     return {upcomingTickets: upcoming, expiredTickets: expired};
   }, [tickets]);
 
-  // Filtered by search query (title + venue/address only)
-  const filteredTickets = useMemo(() => {
-    const pool = activeTab === 'komend' ? upcomingTickets : expiredTickets;
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return pool;
-    return pool.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.venue.toLowerCase().includes(q) ||
-        (t.address || '').toLowerCase().includes(q),
-    );
-  }, [activeTab, upcomingTickets, expiredTickets, searchQuery]);
+  const upcomingGroups = useMemo(() => groupTickets(upcomingTickets, 'asc'), [upcomingTickets]);
+  const expiredGroups = useMemo(() => groupTickets(expiredTickets, 'desc'), [expiredTickets]);
 
-  // All grouped tickets for looking up active detail group cleanly
+  const nextUpcomingGroup = upcomingGroups[0] || null;
+
+  // All grouped tickets for detail lookup
   const allGroupsMap = useMemo(() => {
     const map = new Map<string, TicketGroup>();
-    const combined = [
-      ...groupTickets(upcomingTickets, 'asc'),
-      ...groupTickets(expiredTickets, 'desc'),
-    ];
-    for (const g of combined) {
+    for (const g of [...upcomingGroups, ...expiredGroups]) {
       map.set(g.groupKey, g);
     }
     return map;
-  }, [upcomingTickets, expiredTickets]);
+  }, [upcomingGroups, expiredGroups]);
 
-  // "Eerstvolgende" hero group pinned at top of Komend tab
-  const nextUpcomingGroup = useMemo(() => {
-    if (activeTab !== 'komend' || searchQuery.trim().length > 0) return null;
-    const groups = groupTickets(upcomingTickets, 'asc');
-    return groups[0] || null;
-  }, [activeTab, searchQuery, upcomingTickets]);
+  // Visible groups depending on search mode or expired view
+  const visibleGroups = useMemo(() => {
+    if (showExpiredView) {
+      return expiredGroups;
+    }
 
-  // Categorized groups sorted by date within each category
-  const categorizedSections = useMemo(() => {
-    const sortDir = activeTab === 'komend' ? 'asc' : 'desc';
-    return CATEGORIES.map((cat) => {
-      const catTickets = filteredTickets.filter((t) => t.category === cat.id);
-      const groups = groupTickets(catTickets, sortDir);
-      return {category: cat, groups, ticketCount: catTickets.length};
-    }).filter((section) => section.groups.length > 0);
-  }, [filteredTickets, activeTab]);
+    let pool = upcomingGroups;
+    if (searchMode) {
+      const q = searchQuery.trim().toLowerCase();
+      pool = pool.filter((g) => {
+        const t = g.primary;
+        if (searchCategory !== 'all' && t.category !== searchCategory) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          t.title.toLowerCase().includes(q) ||
+          t.venue.toLowerCase().includes(q) ||
+          (t.address || '').toLowerCase().includes(q)
+        );
+      });
+    }
+    return pool;
+  }, [showExpiredView, expiredGroups, upcomingGroups, searchMode, searchQuery, searchCategory]);
+
+  // Group visible tickets by month
+  const monthlySections = useMemo(() => {
+    const map = new Map<string, {key: string; label: string; groups: TicketGroup[]}>();
+    for (const g of visibleGroups) {
+      const {key, label} = getMonthHeader(g.primary.startDate);
+      const existing = map.get(key);
+      if (existing) {
+        existing.groups.push(g);
+      } else {
+        map.set(key, {key, label, groups: [g]});
+      }
+    }
+    return Array.from(map.values());
+  }, [visibleGroups]);
 
   const activeDetailGroup = selectedGroupKey ? allGroupsMap.get(selectedGroupKey) || null : null;
 
@@ -261,9 +299,7 @@ export default function App() {
     setConfirmMode('create');
     setEditingTicket(null);
     setActiveDraft(createDraftFromBarcode(value, format));
-    setDraftNotice(
-      'Code gescand! Vul de titel, datum en plaats aan en tik op Bewaren.',
-    );
+    setDraftNotice(undefined);
     setConfirmOpen(true);
   }, []);
 
@@ -277,6 +313,36 @@ export default function App() {
     setConfirmOpen(true);
   }, []);
 
+  const handleOpenLinkPaste = useCallback(() => {
+    setAddSheetOpen(false);
+    setLinkInput('');
+    setLinkSheetOpen(true);
+  }, []);
+
+  const handleSubmitLink = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = linkInput.trim();
+    setLinkSheetOpen(false);
+    setConfirmMode('create');
+    setEditingTicket(null);
+    setActiveDraft(createEmptyManualDraft(raw || undefined));
+    setDraftNotice(undefined);
+    setConfirmOpen(true);
+  };
+
+  const triggerCalendarAction = useCallback(
+    (ticket: Ticket, mode: 'create' | 'update') => {
+      if (settings.calendarExportMethod === 'ics') {
+        downloadTicketIcs(ticket);
+        showToast('.ics-bestand gedownload.');
+        return;
+      }
+      setCalendarModalMode(mode);
+      setCalendarModalTicket(ticket);
+    },
+    [settings.calendarExportMethod, showToast],
+  );
+
   const handleSaveTicket = async (
     ticket: Ticket,
     options: {addToCalendar: boolean; updateExistingCalendarEvent: boolean},
@@ -288,16 +354,14 @@ export default function App() {
     setEditingTicket(null);
 
     if (confirmMode === 'create') {
-      showToast(`"${ticket.title}" bewaard in TicketKluis.`);
+      showToast(`"${ticket.title}" bewaard.`);
       if (options.addToCalendar) {
-        setCalendarModalMode('create');
-        setCalendarModalTicket(ticket);
+        triggerCalendarAction(ticket, 'create');
       }
     } else {
       showToast('Ticket bijgewerkt.');
       if (options.updateExistingCalendarEvent && ticket.calendarEventId) {
-        setCalendarModalMode('update');
-        setCalendarModalTicket(ticket);
+        triggerCalendarAction(ticket, 'update');
       }
     }
   };
@@ -307,7 +371,6 @@ export default function App() {
     const updated = await refreshTickets();
     showToast(`"${ticket.title}" verwijderd.`);
 
-    // If no tickets remain in this group, close detail screen
     const remaining = updated.filter(
       (t) =>
         t.title.trim().toLowerCase() === ticket.title.trim().toLowerCase() &&
@@ -355,12 +418,16 @@ export default function App() {
     }
   };
 
+  const closeSearchMode = () => {
+    setSearchMode(false);
+    setSearchQuery('');
+    setSearchCategory('all');
+  };
+
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#F6F7F9] dark:bg-[#0D1117] flex items-center justify-center">
-        <div className="text-sm font-medium text-slate-500 dark:text-slate-400">
-          TicketKluis laden...
-        </div>
+      <div className="min-h-screen bg-white flex items-center justify-center">
+        <span className="text-[0.9375rem] text-[var(--tk-text-secondary)]">Laden...</span>
       </div>
     );
   }
@@ -371,11 +438,11 @@ export default function App() {
 
   return (
     <div
-      className="min-h-screen bg-[#F6F7F9] dark:bg-[#0D1117] text-[#0F172A] dark:text-[#F1F5F9] pb-28"
+      className="min-h-screen bg-[var(--tk-bg)] text-[var(--tk-text)] pb-28"
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
-      {/* Hidden file input for switching directly from Camera to File picker */}
+      {/* Hidden file input for File picker (from AddTicketSheet or Camera switch) */}
       <input
         ref={hiddenFileInputRef}
         type="file"
@@ -388,207 +455,193 @@ export default function App() {
         }}
       />
 
-      {/* Compact Top App Bar (<= 15% mobile sticky cap) */}
-      <header className="sticky top-0 z-30 bg-[#F6F7F9]/90 dark:bg-[#0D1117]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-[#1F2630]">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="/icon.svg"
-              alt=""
-              aria-hidden="true"
-              className="w-7 h-7 rounded-lg shrink-0"
-            />
-            <span className="font-display text-lg font-extrabold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0">
-              TicketKluis
-            </span>
-          </div>
+      {/* Minimal Header */}
+      <header className="sticky top-0 z-30 bg-white border-b border-[var(--tk-border)]">
+        <div className="max-w-2xl mx-auto px-4 min-h-[60px] py-2 flex items-center justify-between gap-2">
+          {showExpiredView ? (
+            <>
+              <div className="flex items-center gap-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setShowExpiredView(false)}
+                  aria-label="Terug naar komende tickets"
+                  className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-[12px] text-[var(--tk-text)] hover:bg-[var(--tk-surface-muted)]"
+                >
+                  <ArrowLeft className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                <h1 className="text-[1.25rem] font-bold tracking-tight text-[var(--tk-text)] truncate">
+                  Vervallen tickets
+                </h1>
+              </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            <PWAInstallButton compact />
+              {expiredTickets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCleanupOpen(true)}
+                  className="min-h-[44px] px-3 rounded-[12px] text-[0.875rem] font-medium text-[var(--tk-danger)] hover:bg-[#FEF2F2] inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <Trash2 className="w-[18px] h-[18px]" strokeWidth={1.8} aria-hidden="true" />
+                  <span>Opruimen</span>
+                </button>
+              )}
+            </>
+          ) : searchMode ? (
+            <div className="w-full flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search
+                  className="w-[18px] h-[18px] text-[var(--tk-text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Zoek ticket of plaats"
+                  aria-label="Zoek ticket op titel of plaats"
+                  className="w-full min-h-[44px] pl-10 pr-9 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Zoekveld wissen"
+                    className="absolute right-0.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] flex items-center justify-center text-[var(--tk-text-secondary)]"
+                  >
+                    <X className="w-4 h-4" strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={closeSearchMode}
+                className="min-h-[44px] px-2 text-[0.9375rem] font-medium text-[var(--tk-primary-ink)] shrink-0"
+              >
+                Annuleer
+              </button>
+            </div>
+          ) : (
+            <>
+              <h1 className="text-[1.75rem] font-bold tracking-tight text-[var(--tk-text)] truncate">
+                TicketKluis
+              </h1>
+
+              <div className="flex items-center shrink-0 -mr-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSearchMode(true)}
+                  aria-label="Zoeken"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[12px] text-[var(--tk-text)] hover:bg-[var(--tk-surface-muted)]"
+                >
+                  <Search className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextUpcomingGroup}
+                  onClick={() => {
+                    if (!nextUpcomingGroup) return;
+                    setSelectedGroupKey(nextUpcomingGroup.groupKey);
+                    setSelectedTicketId(nextUpcomingGroup.primary.id);
+                  }}
+                  aria-label="Inkom QR openen"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[12px] text-[var(--tk-text)] hover:bg-[var(--tk-surface-muted)] disabled:opacity-30"
+                >
+                  <QrCode className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="Instellingen"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[12px] text-[var(--tk-text)] hover:bg-[var(--tk-surface-muted)]"
+                >
+                  <Settings className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Category text filters — visible ONLY in search mode */}
+        {searchMode && !showExpiredView && (
+          <div
+            role="group"
+            aria-label="Filter op categorie"
+            className="max-w-2xl mx-auto px-4 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+          >
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label="Instellingen openen"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+              aria-pressed={searchCategory === 'all'}
+              onClick={() => setSearchCategory('all')}
+              className={`min-h-[36px] px-3 rounded-[12px] text-[0.8125rem] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                searchCategory === 'all'
+                  ? 'bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold'
+                  : 'text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)]'
+              }`}
             >
-              <Settings className="w-5 h-5" aria-hidden="true" />
+              Alles
             </button>
+            {CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                aria-pressed={searchCategory === cat.id}
+                onClick={() => setSearchCategory(cat.id)}
+                className={`min-h-[36px] px-3 rounded-[12px] text-[0.8125rem] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  searchCategory === cat.id
+                    ? 'bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold'
+                    : 'text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)]'
+                }`}
+              >
+                {cat.shortLabel}
+              </button>
+            ))}
           </div>
-        </div>
+        )}
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 space-y-6">
-        {/* Search bar (title & venue only) + Komend / Vervallen tabs */}
-        <section aria-label="Zoeken en overzicht" className="space-y-3.5">
-          <div className="relative">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Zoek op titel of plaats..."
-              aria-label="Zoek ticket op titel of plaats"
-              className="w-full min-h-[48px] pl-11 pr-11 rounded-2xl bg-white dark:bg-[#161B22] border border-slate-200/90 dark:border-[#262D38] text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#1A56DB] transition-colors"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Zoekveld wissen"
-                className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <div
-              role="tablist"
-              aria-label="Ticketstatus"
-              className="inline-flex items-center p-1 rounded-xl bg-slate-200/75 dark:bg-[#161B22] border border-slate-200/70 dark:border-[#262D38] w-full sm:w-auto"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'komend'}
-                onClick={() => setActiveTab('komend')}
-                className={`flex-1 sm:flex-none min-h-[44px] px-5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-2 ${
-                  activeTab === 'komend'
-                    ? 'bg-white dark:bg-[#232B37] text-slate-950 dark:text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                <span>Komend</span>
-                <span className="font-mono tabular-nums text-xs opacity-70">
-                  {upcomingTickets.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'vervallen'}
-                onClick={() => setActiveTab('vervallen')}
-                className={`flex-1 sm:flex-none min-h-[44px] px-5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-2 ${
-                  activeTab === 'vervallen'
-                    ? 'bg-white dark:bg-[#232B37] text-slate-950 dark:text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                <span>Vervallen</span>
-                <span className="font-mono tabular-nums text-xs opacity-70">
-                  {expiredTickets.length}
-                </span>
-              </button>
-            </div>
-
-            {activeTab === 'vervallen' && expiredTickets.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setCleanupOpen(true)}
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2A3340] bg-white dark:bg-[#161B22] text-rose-700 dark:text-rose-400 text-sm font-semibold inline-flex items-center gap-1.5 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Opruimen</span>
-              </button>
-            )}
-          </div>
-        </section>
-
-        {/* Empty state when vault has no tickets at all */}
-        {tickets.length === 0 ? (
-          <section className="rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/90 dark:border-[#262D38] px-6 py-12 sm:py-16 text-center max-w-xl mx-auto">
-            <div className="mx-auto w-14 h-14 rounded-2xl bg-[#EFF6FF] dark:bg-[#1A56DB]/20 text-[#1A56DB] dark:text-[#60A5FA] flex items-center justify-center">
-              <TicketIcon className="w-7 h-7" aria-hidden="true" />
-            </div>
-            <h1 className="mt-5 text-2xl font-bold text-slate-950 dark:text-white">
-              Bewaar al je tickets veilig op zak
-            </h1>
-            <p className="mt-2.5 text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-md mx-auto">
-              Voeg een PDF, foto of QR-code toe — of deel een ticket rechtstreeks vanuit Gmail naar
-              TicketKluis. Alles blijft offline op je toestel en opent razendsnel aan de ingang.
-            </p>
-            <button
-              type="button"
-              onClick={() => setAddSheetOpen(true)}
-              className="mt-7 min-h-[52px] px-7 rounded-2xl bg-[#1A56DB] hover:bg-[#1E40AF] text-white font-semibold text-base inline-flex items-center justify-center gap-2 shadow-sm transition-colors active:scale-[0.985]"
-            >
-              <Plus className="w-5 h-5" aria-hidden="true" />
-              <span>Ticket toevoegen</span>
-            </button>
-          </section>
-        ) : categorizedSections.length === 0 ? (
-          <section className="rounded-3xl bg-white dark:bg-[#161B22] border border-slate-200/80 dark:border-[#262D38] px-6 py-10 text-center max-w-lg mx-auto">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              {searchQuery.trim()
+      <main className="max-w-2xl mx-auto px-4 pt-3">
+        {monthlySections.length === 0 ? (
+          <div className="py-20 text-center">
+            <p className="text-[1rem] font-semibold text-[var(--tk-text)]">
+              {searchMode
                 ? 'Geen tickets gevonden'
-                : activeTab === 'komend'
-                  ? 'Geen komende tickets'
-                  : 'Geen vervallen tickets'}
-            </h2>
-            <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-              {searchQuery.trim()
-                ? `Geen enkel ticket komt overeen met "${searchQuery}".`
-                : activeTab === 'komend'
-                  ? 'Tik op + om een nieuw ticket toe te voegen.'
-                  : 'Voorbije tickets verschijnen hier automatisch zodra het evenement afgelopen is.'}
+                : showExpiredView
+                  ? 'Geen vervallen tickets'
+                  : 'Nog geen tickets'}
             </p>
-            {activeTab === 'komend' && !searchQuery.trim() && (
+            {!searchMode && !showExpiredView && (
               <button
                 type="button"
                 onClick={() => setAddSheetOpen(true)}
-                className="mt-5 min-h-[48px] px-6 rounded-xl bg-[#1A56DB] text-white font-semibold text-sm inline-flex items-center gap-2 hover:bg-[#1E40AF]"
+                className="mt-5 min-h-[48px] px-6 rounded-[12px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold text-[0.9375rem] inline-flex items-center justify-center gap-2"
               >
-                <Plus className="w-4 h-4" aria-hidden="true" />
+                <Plus className="w-5 h-5" strokeWidth={1.8} aria-hidden="true" />
                 <span>Ticket toevoegen</span>
               </button>
             )}
-          </section>
+          </div>
         ) : (
-          <div className="space-y-8">
-            {/* Next upcoming ticket spotlight ("Eerstvolgende") */}
-            {nextUpcomingGroup && (
-              <section aria-label="Eerstvolgende ticket">
-                <TicketCard
-                  group={nextUpcomingGroup}
-                  featured
-                  onSelect={(group) => {
-                    setSelectedGroupKey(group.groupKey);
-                    setSelectedTicketId(group.primary.id);
-                  }}
-                />
-              </section>
-            )}
-
-            {/* Categorized ticket sections */}
-            {categorizedSections.map(({category, groups, ticketCount}) => (
-              <section key={category.id} aria-labelledby={`cat-heading-${category.id}`}>
-                <div className="flex items-center justify-between gap-2 mb-3 px-0.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span style={{color: category.color}} className="shrink-0">
-                      <CategoryIcon category={category.id} className="w-5 h-5" />
-                    </span>
-                    <h2
-                      id={`cat-heading-${category.id}`}
-                      className="text-base font-bold text-slate-900 dark:text-slate-100 truncate"
-                    >
-                      {category.label}
-                    </h2>
-                  </div>
-                  <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 shrink-0">
-                    {ticketCount} {ticketCount === 1 ? 'ticket' : 'tickets'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                  {groups.map((group) => (
+          <div className="space-y-6">
+            {monthlySections.map((section) => (
+              <section key={section.key} aria-labelledby={`month-${section.key}`}>
+                <h2
+                  id={`month-${section.key}`}
+                  className="text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] pb-2 border-b border-[var(--tk-border)]"
+                >
+                  {section.label}
+                </h2>
+                <div>
+                  {section.groups.map((group) => (
                     <TicketCard
                       key={group.groupKey}
                       group={group}
-                      expired={activeTab === 'vervallen'}
+                      expired={showExpiredView}
+                      showCountdown={
+                        !showExpiredView &&
+                        !searchMode &&
+                        nextUpcomingGroup?.groupKey === group.groupKey
+                      }
                       onSelect={(g) => {
                         setSelectedGroupKey(g.groupKey);
                         setSelectedTicketId(g.primary.id);
@@ -600,25 +653,39 @@ export default function App() {
             ))}
           </div>
         )}
+
+        {/* Gray link to expired tickets at bottom of Home (no tabs) */}
+        {!showExpiredView && !searchMode && (
+          <div className="mt-8 pt-2 text-center">
+            <button
+              type="button"
+              onClick={() => setShowExpiredView(true)}
+              className="min-h-[44px] px-4 text-[0.875rem] font-medium text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)] tabular-nums"
+            >
+              Vervallen tickets ({expiredTickets.length})
+            </button>
+          </div>
+        )}
       </main>
 
-      {/* Single "+" FAB in bottom-right thumb zone */}
-      <button
-        type="button"
-        onClick={() => setAddSheetOpen(true)}
-        aria-label="Ticket toevoegen"
-        className="fixed bottom-5 right-5 z-30 h-14 px-5 rounded-2xl bg-[#1A56DB] hover:bg-[#1E40AF] text-white shadow-lg shadow-[#1A56DB]/25 inline-flex items-center justify-center gap-2 font-semibold text-base transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1A56DB]"
-      >
-        <Plus className="w-6 h-6" aria-hidden="true" />
-        <span className="hidden sm:inline">Ticket toevoegen</span>
-      </button>
+      {/* 56px Periwinkle "+" FAB */}
+      {!showExpiredView && (
+        <button
+          type="button"
+          onClick={() => setAddSheetOpen(true)}
+          aria-label="Ticket toevoegen"
+          className="fixed bottom-6 right-5 z-30 w-14 h-14 rounded-[16px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] flex items-center justify-center active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tk-primary-ink)]"
+        >
+          <Plus className="w-7 h-7" strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
 
-      {/* Non-intrusive toast */}
+      {/* Minimal toast */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[calc(100%-2rem)] rounded-2xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-4 py-3 text-sm font-medium text-center shadow-xl"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[calc(100%-2rem)] rounded-[12px] bg-[#111827] text-white px-4 py-3 text-[0.875rem] font-medium text-center"
         >
           {toast}
         </div>
@@ -626,12 +693,64 @@ export default function App() {
 
       <OfflineIndicator />
 
-      {/* Modals & Screens */}
+      {/* Link paste mini-sheet */}
+      {linkSheetOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 tk-backdrop-enter"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="link-paste-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLinkSheetOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleSubmitLink}
+            className="w-full sm:max-w-md rounded-t-[24px] sm:rounded-[24px] bg-white px-5 pt-4 pb-safe sm:pb-6 tk-sheet-enter"
+          >
+            <div className="w-10 h-1 rounded-full bg-[#E5E7EB] mx-auto mb-4 sm:hidden" aria-hidden="true" />
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <h2 id="link-paste-title" className="text-[1.25rem] font-bold text-[var(--tk-text)]">
+                Link plakken
+              </h2>
+              <button
+                type="button"
+                onClick={() => setLinkSheetOpen(false)}
+                aria-label="Sluiten"
+                className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-[12px] text-[var(--tk-text-secondary)]"
+              >
+                <X className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            </div>
+            <input
+              ref={linkInputRef}
+              type="url"
+              value={linkInput}
+              onChange={(e) => setLinkInput(e.target.value)}
+              placeholder="https://..."
+              aria-label="Ticketlink"
+              className="w-full min-h-[48px] px-4 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="mt-4 w-full min-h-[48px] rounded-[12px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold text-[0.9375rem]"
+            >
+              Doorgaan
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Sheets & Screens */}
       <AddTicketSheet
         open={addSheetOpen}
         busy={ingesting}
         onClose={() => setAddSheetOpen(false)}
-        onFileSelected={(file) => handleFileSelected(file)}
+        onOpenFile={() => {
+          setAddSheetOpen(false);
+          hiddenFileInputRef.current?.click();
+        }}
+        onOpenLink={handleOpenLinkPaste}
         onOpenCamera={() => {
           setAddSheetOpen(false);
           setCameraOpen(true);
@@ -679,10 +798,9 @@ export default function App() {
             setSelectedGroupKey(null);
             setSelectedTicketId(undefined);
           }}
-          onAddToCalendar={(t) => {
-            setCalendarModalMode(t.calendarEventId ? 'update' : 'create');
-            setCalendarModalTicket(t);
-          }}
+          onAddToCalendar={(t) =>
+            triggerCalendarAction(t, t.calendarEventId ? 'update' : 'create')
+          }
           onOpenOriginal={(t) => setOriginalViewerTicket(t)}
           onEdit={(t) => {
             setConfirmMode('edit');
