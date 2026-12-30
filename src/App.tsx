@@ -121,6 +121,78 @@ export default function App() {
     }
   }, [linkSheetOpen]);
 
+  // Android hardware/gesture Back button: close topmost sheet/modal/sub-view before exiting app
+  useEffect(() => {
+    const win = window as Window & {__ticketKluisHandleBack?: () => boolean};
+    win.__ticketKluisHandleBack = () => {
+      if (originalViewerTicket) {
+        setOriginalViewerTicket(null);
+        return true;
+      }
+      if (calendarModalTicket) {
+        setCalendarModalTicket(null);
+        return true;
+      }
+      if (cleanupOpen) {
+        setCleanupOpen(false);
+        return true;
+      }
+      if (confirmOpen) {
+        setConfirmOpen(false);
+        setActiveDraft(null);
+        setEditingTicket(null);
+        return true;
+      }
+      if (cameraOpen) {
+        setCameraOpen(false);
+        return true;
+      }
+      if (linkSheetOpen) {
+        setLinkSheetOpen(false);
+        return true;
+      }
+      if (addSheetOpen) {
+        setAddSheetOpen(false);
+        return true;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return true;
+      }
+      if (selectedGroupKey) {
+        setSelectedGroupKey(null);
+        setSelectedTicketId(undefined);
+        return true;
+      }
+      if (searchMode) {
+        setSearchMode(false);
+        setSearchQuery('');
+        setSearchCategory('all');
+        return true;
+      }
+      if (showExpiredView) {
+        setShowExpiredView(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__ticketKluisHandleBack;
+    };
+  }, [
+    originalViewerTicket,
+    calendarModalTicket,
+    cleanupOpen,
+    confirmOpen,
+    cameraOpen,
+    linkSheetOpen,
+    addSheetOpen,
+    settingsOpen,
+    selectedGroupKey,
+    searchMode,
+    showExpiredView,
+  ]);
+
   const handleFileSelected = useCallback(
     async (file: File, extraText?: string) => {
       setIngesting(true);
