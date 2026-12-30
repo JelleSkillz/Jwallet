@@ -11,7 +11,7 @@ import {OriginalFileModal} from './components/OriginalFileModal';
 import {SettingsDrawer} from './components/SettingsDrawer';
 import {TicketCard} from './components/TicketCard';
 import {TicketDetailScreen} from './components/TicketDetailScreen';
-import {downloadTicketIcs, initCalendarAuthListener} from './lib/agenda';
+import {downloadTicketIcs, initCalendarAuthListener, openNativeAndroidCalendar} from './lib/agenda';
 import {
   consumeSharedTicketPayload,
   deleteTicket,
@@ -405,14 +405,18 @@ export default function App() {
   const triggerCalendarAction = useCallback(
     (ticket: Ticket, mode: 'create' | 'update') => {
       if (settings.calendarExportMethod === 'ics') {
-        downloadTicketIcs(ticket);
+        downloadTicketIcs(ticket, settings.reminderMinutesBefore);
         showToast('.ics-bestand gedownload.');
+        return;
+      }
+      if (openNativeAndroidCalendar(ticket)) {
+        showToast('Agenda geopend.');
         return;
       }
       setCalendarModalMode(mode);
       setCalendarModalTicket(ticket);
     },
-    [settings.calendarExportMethod, showToast],
+    [settings.calendarExportMethod, settings.reminderMinutesBefore, showToast],
   );
 
   const handleSaveTicket = async (

@@ -204,7 +204,7 @@ function escapeIcsText(text: string): string {
     .replace(/,/g, '\\,');
 }
 
-export function generateTicketIcs(ticket: Ticket): string {
+export function generateTicketIcs(ticket: Ticket, reminderMinutesBefore = 120): string {
   const start = new Date(ticket.startDate);
   const validStart = Number.isNaN(start.getTime()) ? new Date() : start;
   let end = ticket.endDate ? new Date(ticket.endDate) : null;
@@ -221,6 +221,7 @@ export function generateTicketIcs(ticket: Ticket): string {
 
   const location = [ticket.venue, ticket.address].filter(Boolean).join(', ');
   const uid = `${ticket.id}@ticketkluis.local`;
+  const triggerMinutes = Math.max(5, Math.round(reminderMinutesBefore || 120));
 
   const lines = [
     'BEGIN:VCALENDAR',
@@ -237,9 +238,9 @@ export function generateTicketIcs(ticket: Ticket): string {
     ...(location ? [`LOCATION:${escapeIcsText(location)}`] : []),
     `DESCRIPTION:${escapeIcsText(descParts.join('\n'))}`,
     'BEGIN:VALARM',
-    'TRIGGER:-PT2H',
+    `TRIGGER:-PT${triggerMinutes}M`,
     'ACTION:DISPLAY',
-    `DESCRIPTION:${escapeIcsText(`Binnen 2 uur: ${ticket.title}`)}`,
+    `DESCRIPTION:${escapeIcsText(`Herinnering: ${ticket.title}`)}`,
     'END:VALARM',
     'END:VEVENT',
     'END:VCALENDAR',
@@ -248,8 +249,8 @@ export function generateTicketIcs(ticket: Ticket): string {
   return lines.join('\r\n');
 }
 
-export function downloadTicketIcs(ticket: Ticket): void {
-  const ics = generateTicketIcs(ticket);
+export function downloadTicketIcs(ticket: Ticket, reminderMinutesBefore = 120): void {
+  const ics = generateTicketIcs(ticket, reminderMinutesBefore);
   const blob = new Blob([ics], {type: 'text/calendar;charset=utf-8'});
   const url = URL.createObjectURL(blob);
   const safeName = ticket.title
@@ -264,4 +265,53 @@ export function downloadTicketIcs(ticket: Ticket): void {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Opens the native Android Calendar app (e.g. Google Calendar) directly via CalendarContract
+ * ACTION_INSERT intent when running inside the Capacitor Android APK.
+ * Requires no OAuth popup or extra permissions.
+ */
+export function openNativeAndroidCalendar(ticket: Ticket): boolean {
+  const bridge = (
+    window as Window & {
+      TicketKluisNative?: {
+        openCalendarEvent?: (
+          title: string,
+          location: string,
+          description: string,
+          beginTimeMillis: number,
+          endTimeMillis: number,
+        ) => boolean;
+      };
+    }
+  ).TicketKluisNative;
+
+  if (!bridge?.openCalendarEvent) {
+    return false;
+  }
+
+  const start = new Date(ticket.startDate);
+  const validStart = Number.isNaN(start.getTime()) ? new Date() : start;
+  let end = ticket.endDate ? new Date(ticket.endDate) : null;
+  if (!end || Number.isNaN(end.getTime()) || end.getTime() <= validStart.getTime()) {
+    end = new Date(validStart.getTime() + 2 * 60 * 60 * 1000);
+  }
+
+  const descParts: string[] = [];
+  if (ticket.seat) descParts.push(`Zitplaats: ${ticket.seat}`);
+  if (ticket.bookingRef) descParts.push(`Boekingsnummer: ${ticket.bookingRef}`);
+  if (ticket.price) descParts.push(`Prijs: ${ticket.price}`);
+  if (ticket.note) descParts.push(`Notitie: ${ticket.note}`);
+  descParts.push('Bewaard in TicketKluis');
+
+  const location = [ticket.venue, ticket.address].filter(Boolean).join(', ');
+
+  return bridge.openCalendarEvent(
+    ticket.title,
+    location,
+    descParts.join('\n'),
+    validStart.getTime(),
+    end.getTime(),
+  );
 }
