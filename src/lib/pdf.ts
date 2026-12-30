@@ -82,7 +82,7 @@ export async function renderPdfPagesForViewer(file: Blob, maxPages = 6): Promise
 
   for (let i = 1; i <= limit; i++) {
     const page = await pdf.getPage(i);
-    const viewport = page.getViewport({scale: 1.75});
+    const viewport = page.getViewport({scale: 2.4});
     const canvas = document.createElement('canvas');
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
@@ -91,7 +91,7 @@ export async function renderPdfPagesForViewer(file: Blob, maxPages = 6): Promise
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({canvasContext: ctx, viewport, canvas}).promise;
-      dataUrls.push(canvas.toDataURL('image/jpeg', 0.88));
+      dataUrls.push(canvas.toDataURL('image/jpeg', 0.92));
     }
   }
   return dataUrls;
