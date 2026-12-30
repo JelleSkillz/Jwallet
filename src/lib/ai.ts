@@ -11,11 +11,8 @@ export interface AiParsedTicketResult {
   boekingsnummer: string;
 }
 
-const GEMINI_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
-];
+const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+const cachedModelsByKey = new Map<string, string[]>();
 
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -43,6 +40,75 @@ function resolveMimeType(file?: StoredOriginalFile): string | undefined {
   return file.mimeType || undefined;
 }
 
+/**
+ * Dynamically discovers available Gemini models for the user's API key so the app
+ * never breaks when Google deprecates older model versions.
+ */
+async function discoverGeminiModels(apiKey: string): Promise<string[]> {
+  const cached = cachedModelsByKey.get(apiKey);
+  if (cached && cached.length > 0) return cached;
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
+    );
+    if (!res.ok) return FALLBACK_MODELS;
+
+    const data = (await res.json()) as {
+      models?: Array<{
+        name?: string;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+
+    const candidates = (data.models || [])
+      .filter((m) => {
+        const name = (m.name || '').toLowerCase();
+        const methods = m.supportedGenerationMethods || [];
+        return (
+          methods.includes('generateContent') &&
+          name.includes('gemini') &&
+          !name.includes('embedding') &&
+          !name.includes('tts') &&
+          !name.includes('audio') &&
+          !name.includes('image') &&
+          !name.includes('live') &&
+          !name.includes('robotics') &&
+          !name.includes('computer-use') &&
+          !name.includes('aqa')
+        );
+      })
+      .map((m) => (m.name || '').replace(/^models\//, ''))
+      .filter(Boolean);
+
+    const score = (name: string): number => {
+      let s = 0;
+      if (name.includes('flash')) s += 1000;
+      if (name === 'gemini-flash-latest') s += 450;
+      const verMatch = name.match(/gemini-(\d+)(?:\.(\d+))?/);
+      if (verMatch) {
+        const major = parseInt(verMatch[1], 10) || 0;
+        const minor = parseInt(verMatch[2] || '0', 10) || 0;
+        s += major * 100 + minor * 10;
+      }
+      if (!name.includes('lite')) s += 5;
+      if (!name.includes('preview') && !name.includes('exp')) s += 2;
+      return s;
+    };
+
+    const sorted = Array.from(new Set(candidates)).sort((a, b) => score(b) - score(a));
+    if (sorted.length > 0) {
+      const top = sorted.slice(0, 6);
+      cachedModelsByKey.set(apiKey, top);
+      return top;
+    }
+  } catch {
+    // Fall back to default candidates if /models listing fails
+  }
+
+  return FALLBACK_MODELS;
+}
+
 async function callGeminiModel(
   model: string,
   apiKey: string,
@@ -66,7 +132,7 @@ async function callGeminiModel(
     } catch {
       detail = await response.text().catch(() => '');
     }
-    return {ok: false, status: response.status, detail: detail.slice(0, 180)};
+    return {ok: false, status: response.status, detail: detail.slice(0, 220)};
   }
 
   const json = (await response.json()) as {
@@ -114,6 +180,7 @@ async function parseDirectlyWithGemini(params: {
     text:
       'Lees dit ticket nauwkeurig uit en geef de gegevens terug in het gevraagde JSON-formaat. ' +
       'Gebruik geldige ISO 8601 lokale datum-tijdnotatie (YYYY-MM-DDTHH:mm) voor startdatum_tijd en einddatum_tijd. ' +
+      'Zet bij titel de echte naam van het evenement, artiest, film of voorstelling (niet een barcode- of bestelnummer). ' +
       'Laat onbekende velden leeg (""). Verzin geen gegevens die niet op het ticket staan.' +
       textHint,
   });
@@ -132,7 +199,7 @@ async function parseDirectlyWithGemini(params: {
       responseSchema: {
         type: 'OBJECT',
         properties: {
-          titel: {type: 'STRING', description: 'Naam van het evenement, rit of vlucht'},
+          titel: {type: 'STRING', description: 'Naam van het evenement, artiest, rit of vlucht'},
           startdatum_tijd: {
             type: 'STRING',
             description: 'Startdatum en uur in ISO-formaat YYYY-MM-DDTHH:mm',
@@ -161,28 +228,32 @@ async function parseDirectlyWithGemini(params: {
     },
   };
 
+  const apiKey = params.apiKey.trim();
+  const models = await discoverGeminiModels(apiKey);
+
   let lastStatus = 0;
   let lastDetail = '';
 
-  for (const model of GEMINI_MODELS) {
-    const res = await callGeminiModel(model, params.apiKey.trim(), body);
+  for (const model of models) {
+    const res = await callGeminiModel(model, apiKey, body);
     if (res.ok) return res.data;
 
     lastStatus = res.status;
     lastDetail = res.detail;
 
-    // Invalid key / permission error won't be fixed by trying another model
     if (res.status === 401 || res.status === 403) {
       throw new Error(
         `Gemini API-sleutel geweigerd (HTTP ${res.status})${res.detail ? `: ${res.detail}` : ''}`,
       );
     }
-    // Retry next model on 404 (model unavailable), 429 (quota), or 5xx (overloaded)
     if (res.status === 404 || res.status === 429 || res.status >= 500) {
       continue;
     }
     break;
   }
+
+  // Clear cache if all attempted models failed so next try re-discovers
+  cachedModelsByKey.delete(apiKey);
 
   if (lastStatus === 429) {
     throw new Error('AI-limiet bereikt (HTTP 429). Probeer straks opnieuw.');
