@@ -193,18 +193,24 @@ export function renderBarcodeToCanvas(
     format === 'CODE_39' ||
     format === 'ITF';
 
+  const baseOptions = {
+    bcid,
+    text: value,
+    scale: isLinear ? 4 : 7,
+    paddingwidth: 8,
+    paddingheight: 8,
+    backgroundcolor: 'FFFFFF',
+    ...(isLinear
+      ? {
+          height: 26,
+          includetext: true,
+          textxalign: 'center' as const,
+        }
+      : {}),
+  };
+
   try {
-    bwipjs.toCanvas(canvas, {
-      bcid,
-      text: value,
-      scale: isLinear ? 4 : 7,
-      height: isLinear ? 26 : undefined,
-      includetext: isLinear,
-      textxalign: 'center',
-      paddingwidth: 8,
-      paddingheight: 8,
-      backgroundcolor: 'FFFFFF',
-    });
+    bwipjs.toCanvas(canvas, baseOptions);
     return true;
   } catch (err) {
     // Fallback to CODE_128 for linear formats or QR if specific format constraints fail (e.g. non-numeric EAN13)
@@ -215,12 +221,16 @@ export function renderBarcodeToCanvas(
           bcid: fallbackBcid,
           text: value,
           scale: fallbackBcid === 'code128' ? 4 : 7,
-          height: fallbackBcid === 'code128' ? 26 : undefined,
-          includetext: fallbackBcid === 'code128',
-          textxalign: 'center',
           paddingwidth: 8,
           paddingheight: 8,
           backgroundcolor: 'FFFFFF',
+          ...(fallbackBcid === 'code128'
+            ? {
+                height: 26,
+                includetext: true,
+                textxalign: 'center' as const,
+              }
+            : {}),
         });
         return true;
       } catch {
