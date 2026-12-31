@@ -27,6 +27,12 @@ export function mapZXingFormat(format: ZXingFormat): BarcodeFormat {
       return 'AZTEC';
     case ZXingFormat.EAN_13:
       return 'EAN_13';
+    case ZXingFormat.EAN_8:
+      return 'EAN_8';
+    case ZXingFormat.CODE_39:
+      return 'CODE_39';
+    case ZXingFormat.ITF:
+      return 'ITF';
     case ZXingFormat.DATA_MATRIX:
       return 'DATA_MATRIX';
     default:
@@ -46,6 +52,12 @@ export function formatLabel(format?: BarcodeFormat): string {
       return 'Aztec-code';
     case 'EAN_13':
       return 'EAN-13 streepjescode';
+    case 'EAN_8':
+      return 'EAN-8 streepjescode';
+    case 'CODE_39':
+      return 'Code 39 streepjescode';
+    case 'ITF':
+      return 'ITF streepjescode';
     case 'DATA_MATRIX':
       return 'DataMatrix-code';
     default:
@@ -71,6 +83,9 @@ function decodeWithZXing(imageData: ImageData): DecodedBarcode | null {
       ZXingFormat.PDF_417,
       ZXingFormat.AZTEC,
       ZXingFormat.EAN_13,
+      ZXingFormat.EAN_8,
+      ZXingFormat.CODE_39,
+      ZXingFormat.ITF,
       ZXingFormat.DATA_MATRIX,
     ]);
     reader.setHints(hints);
@@ -148,6 +163,12 @@ function mapFormatToBwipBcid(format?: BarcodeFormat): string {
       return 'azteccode';
     case 'EAN_13':
       return 'ean13';
+    case 'EAN_8':
+      return 'ean8';
+    case 'CODE_39':
+      return 'code39';
+    case 'ITF':
+      return 'interleaved2of5';
     case 'DATA_MATRIX':
       return 'datamatrix';
     case 'QR_CODE':
@@ -165,7 +186,12 @@ export function renderBarcodeToCanvas(
   format: BarcodeFormat = 'QR_CODE',
 ): boolean {
   const bcid = mapFormatToBwipBcid(format);
-  const isLinear = format === 'CODE_128' || format === 'EAN_13';
+  const isLinear =
+    format === 'CODE_128' ||
+    format === 'EAN_13' ||
+    format === 'EAN_8' ||
+    format === 'CODE_39' ||
+    format === 'ITF';
 
   try {
     bwipjs.toCanvas(canvas, {
@@ -181,13 +207,17 @@ export function renderBarcodeToCanvas(
     });
     return true;
   } catch (err) {
-    // Fallback to QR if specific format constraints fail (e.g. non-numeric EAN13)
-    if (bcid !== 'qrcode') {
+    // Fallback to CODE_128 for linear formats or QR if specific format constraints fail (e.g. non-numeric EAN13)
+    const fallbackBcid = isLinear && bcid !== 'code128' ? 'code128' : 'qrcode';
+    if (bcid !== fallbackBcid) {
       try {
         bwipjs.toCanvas(canvas, {
-          bcid: 'qrcode',
+          bcid: fallbackBcid,
           text: value,
-          scale: 7,
+          scale: fallbackBcid === 'code128' ? 4 : 7,
+          height: fallbackBcid === 'code128' ? 26 : undefined,
+          includetext: fallbackBcid === 'code128',
+          textxalign: 'center',
           paddingwidth: 8,
           paddingheight: 8,
           backgroundcolor: 'FFFFFF',
@@ -226,4 +256,31 @@ export async function renderBarcodeToPngBlob(
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), 'image/png', 1.0);
   });
+}
+
+/** Decodes a QR or barcode from an uploaded image File (e.g. screenshot of a loyalty card). */
+export async function decodeBarcodeFromImageFile(file: File): Promise<DecodedBarcode | null> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Afbeelding laden mislukt'));
+      el.src = url;
+    });
+
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return decodeBarcodeFromCanvas(canvas);
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }

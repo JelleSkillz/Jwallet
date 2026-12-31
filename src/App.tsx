@@ -1,11 +1,14 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {ArrowLeft, Plus, QrCode, Search, Settings, Trash2, X} from 'lucide-react';
+import {ArrowLeft, CreditCard, Plus, QrCode, Search, Settings, Trash2, X} from 'lucide-react';
 import {AddTicketSheet} from './components/AddTicketSheet';
 import {CalendarConnectModal} from './components/CalendarConnectModal';
 import {CameraScannerModal} from './components/CameraScannerModal';
 import {CleanupModal} from './components/CleanupModal';
 import {ConfirmTicketModal} from './components/ConfirmTicketModal';
 import {LockScreen} from './components/LockScreen';
+import {LoyaltyCardDetailScreen} from './components/LoyaltyCardDetailScreen';
+import {LoyaltyCardModal} from './components/LoyaltyCardModal';
+import {LoyaltyCardsView} from './components/LoyaltyCardsView';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {OriginalFileModal} from './components/OriginalFileModal';
 import {SettingsDrawer} from './components/SettingsDrawer';
@@ -14,14 +17,18 @@ import {TicketDetailScreen} from './components/TicketDetailScreen';
 import {downloadTicketIcs, initCalendarAuthListener, openNativeAndroidCalendar} from './lib/agenda';
 import {
   consumeSharedTicketPayload,
+  deleteLoyaltyCard,
   deleteTicket,
   deleteTicketsBulk,
+  getAllLoyaltyCards,
   getAllTickets,
   getSettings,
   groupTickets,
   isTicketExpired,
+  saveLoyaltyCard,
   saveSettings,
   saveTicket,
+  seedDefaultLoyaltyCardsIfNeeded,
 } from './lib/db';
 import {checkAndDispatchReminders} from './lib/extras';
 import {
@@ -29,11 +36,13 @@ import {
   createEmptyManualDraft,
   ingestTicketFile,
 } from './lib/ingest';
+import {DEFAULT_LOYALTY_CARDS, type LoyaltyStorePreset} from './lib/loyaltyStores';
 import {
   CATEGORIES,
   DEFAULT_SETTINGS,
   type AppSettings,
   type BarcodeFormat,
+  type LoyaltyCard,
   type ParsedTicketDraft,
   type Ticket,
   type TicketCategory,
@@ -58,15 +67,30 @@ function getMonthHeader(startDateStr: string): {key: string; label: string} {
 
 export default function App() {
   const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [loyaltyCards, setLoyaltyCards] = useState<LoyaltyCard[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [unlocked, setUnlocked] = useState(false);
 
   // Navigation & search state
   const [showExpiredView, setShowExpiredView] = useState(false);
+  const [showLoyaltyView, setShowLoyaltyView] = useState(false);
+  const [loyaltySearchMode, setLoyaltySearchMode] = useState(false);
+  const [loyaltySearchQuery, setLoyaltySearchQuery] = useState('');
   const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCategory, setSearchCategory] = useState<'all' | TicketCategory>('all');
+
+  // Loyalty cards flow state
+  const [selectedLoyaltyCardId, setSelectedLoyaltyCardId] = useState<string | null>(null);
+  const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false);
+  const [editingLoyaltyCard, setEditingLoyaltyCard] = useState<LoyaltyCard | null>(null);
+  const [initialLoyaltyPreset, setInitialLoyaltyPreset] = useState<LoyaltyStorePreset | null>(null);
+  const [loyaltyScannedBarcode, setLoyaltyScannedBarcode] = useState<{
+    value: string;
+    format: BarcodeFormat;
+  } | null>(null);
+  const [cameraMode, setCameraMode] = useState<'ticket' | 'loyalty'>('ticket');
 
   // Flow states
   const [addSheetOpen, setAddSheetOpen] = useState(false);
@@ -94,6 +118,7 @@ export default function App() {
 
   const hiddenFileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const loyaltySearchInputRef = useRef<HTMLInputElement | null>(null);
   const linkInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -109,11 +134,23 @@ export default function App() {
     return all;
   }, []);
 
+  const refreshLoyaltyCards = useCallback(async () => {
+    const all = await getAllLoyaltyCards();
+    setLoyaltyCards(all);
+    return all;
+  }, []);
+
   useEffect(() => {
     if (searchMode) {
       window.setTimeout(() => searchInputRef.current?.focus(), 40);
     }
   }, [searchMode]);
+
+  useEffect(() => {
+    if (loyaltySearchMode) {
+      window.setTimeout(() => loyaltySearchInputRef.current?.focus(), 40);
+    }
+  }, [loyaltySearchMode]);
 
   useEffect(() => {
     if (linkSheetOpen) {
@@ -137,14 +174,25 @@ export default function App() {
         setCleanupOpen(false);
         return true;
       }
+      if (cameraOpen) {
+        setCameraOpen(false);
+        return true;
+      }
+      if (loyaltyModalOpen) {
+        setLoyaltyModalOpen(false);
+        setEditingLoyaltyCard(null);
+        setInitialLoyaltyPreset(null);
+        setLoyaltyScannedBarcode(null);
+        return true;
+      }
+      if (selectedLoyaltyCardId) {
+        setSelectedLoyaltyCardId(null);
+        return true;
+      }
       if (confirmOpen) {
         setConfirmOpen(false);
         setActiveDraft(null);
         setEditingTicket(null);
-        return true;
-      }
-      if (cameraOpen) {
-        setCameraOpen(false);
         return true;
       }
       if (linkSheetOpen) {
@@ -162,6 +210,15 @@ export default function App() {
       if (selectedGroupKey) {
         setSelectedGroupKey(null);
         setSelectedTicketId(undefined);
+        return true;
+      }
+      if (loyaltySearchMode) {
+        setLoyaltySearchMode(false);
+        setLoyaltySearchQuery('');
+        return true;
+      }
+      if (showLoyaltyView) {
+        setShowLoyaltyView(false);
         return true;
       }
       if (searchMode) {
@@ -183,12 +240,16 @@ export default function App() {
     originalViewerTicket,
     calendarModalTicket,
     cleanupOpen,
-    confirmOpen,
     cameraOpen,
+    loyaltyModalOpen,
+    selectedLoyaltyCardId,
+    confirmOpen,
     linkSheetOpen,
     addSheetOpen,
     settingsOpen,
     selectedGroupKey,
+    loyaltySearchMode,
+    showLoyaltyView,
     searchMode,
     showExpiredView,
   ]);
@@ -221,20 +282,21 @@ export default function App() {
     [showToast],
   );
 
-  // Initial load: IndexedDB tickets, settings, and Web Share Target payload
+  // Initial load: IndexedDB tickets, loyalty cards, settings, and Web Share Target payload
   useEffect(() => {
     let active = true;
 
     const boot = async () => {
       try {
-        const [loadedTickets, loadedSettings] = await Promise.all([
+        const [loadedTickets, seededLoyalty] = await Promise.all([
           getAllTickets(),
-          getSettings(),
+          seedDefaultLoyaltyCardsIfNeeded(DEFAULT_LOYALTY_CARDS),
         ]);
         if (!active) return;
         setTickets(loadedTickets);
-        setSettings(loadedSettings);
-        if (!loadedSettings.lockEnabled) {
+        setLoyaltyCards(seededLoyalty.cards);
+        setSettings(seededLoyalty.settings);
+        if (!seededLoyalty.settings.lockEnabled) {
           setUnlocked(true);
         }
 
@@ -364,16 +426,45 @@ export default function App() {
   }, [visibleGroups]);
 
   const activeDetailGroup = selectedGroupKey ? allGroupsMap.get(selectedGroupKey) || null : null;
+  const activeLoyaltyCard = useMemo(
+    () => (selectedLoyaltyCardId ? loyaltyCards.find((c) => c.id === selectedLoyaltyCardId) || null : null),
+    [selectedLoyaltyCardId, loyaltyCards],
+  );
 
-  const handleBarcodeScanned = useCallback((value: string, format: BarcodeFormat) => {
-    setCameraOpen(false);
-    setAddSheetOpen(false);
-    setConfirmMode('create');
-    setEditingTicket(null);
-    setActiveDraft(createDraftFromBarcode(value, format));
-    setDraftNotice(undefined);
-    setConfirmOpen(true);
-  }, []);
+  const handleBarcodeScanned = useCallback(
+    (value: string, format: BarcodeFormat) => {
+      setCameraOpen(false);
+      if (cameraMode === 'loyalty') {
+        setLoyaltyScannedBarcode({value, format});
+        return;
+      }
+      setAddSheetOpen(false);
+      setConfirmMode('create');
+      setEditingTicket(null);
+      setActiveDraft(createDraftFromBarcode(value, format));
+      setDraftNotice(undefined);
+      setConfirmOpen(true);
+    },
+    [cameraMode],
+  );
+
+  const handleSaveLoyaltyCard = async (card: LoyaltyCard) => {
+    const isEdit = Boolean(editingLoyaltyCard);
+    await saveLoyaltyCard(card);
+    await refreshLoyaltyCards();
+    setLoyaltyModalOpen(false);
+    setEditingLoyaltyCard(null);
+    setInitialLoyaltyPreset(null);
+    setLoyaltyScannedBarcode(null);
+    showToast(isEdit ? `${card.storeName} bijgewerkt.` : `${card.storeName} toegevoegd.`);
+  };
+
+  const handleDeleteLoyaltyCard = async (card: LoyaltyCard) => {
+    await deleteLoyaltyCard(card.id);
+    await refreshLoyaltyCards();
+    setSelectedLoyaltyCardId(null);
+    showToast(`${card.storeName} verwijderd.`);
+  };
 
   const handleOpenManual = useCallback(() => {
     setAddSheetOpen(false);
@@ -534,7 +625,79 @@ export default function App() {
       {/* Minimal Header */}
       <header className="sticky top-0 z-30 bg-white border-b border-[var(--tk-border)]">
         <div className="max-w-2xl mx-auto px-4 min-h-[60px] py-2 flex items-center justify-between gap-2">
-          {showExpiredView ? (
+          {showLoyaltyView ? (
+            loyaltySearchMode ? (
+              <div className="w-full flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search
+                    className="w-[18px] h-[18px] text-[var(--tk-text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                  <input
+                    ref={loyaltySearchInputRef}
+                    type="search"
+                    value={loyaltySearchQuery}
+                    onChange={(e) => setLoyaltySearchQuery(e.target.value)}
+                    placeholder="Zoek winkel of kaartnummer"
+                    aria-label="Zoek klantenkaart"
+                    className="w-full min-h-[44px] pl-10 pr-9 rounded-[12px] bg-[var(--tk-surface-muted)] text-[0.9375rem] text-[var(--tk-text)] placeholder:text-[var(--tk-text-secondary)] focus:outline-none"
+                  />
+                  {loyaltySearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setLoyaltySearchQuery('')}
+                      aria-label="Zoekveld wissen"
+                      className="absolute right-0.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] flex items-center justify-center text-[var(--tk-text-secondary)]"
+                    >
+                      <X className="w-4 h-4" strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoyaltySearchMode(false);
+                    setLoyaltySearchQuery('');
+                  }}
+                  className="min-h-[44px] px-2 text-[0.9375rem] font-medium text-[var(--tk-primary-ink)] shrink-0"
+                >
+                  Annuleer
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-1 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLoyaltyView(false);
+                      setLoyaltySearchMode(false);
+                      setLoyaltySearchQuery('');
+                    }}
+                    aria-label="Terug naar tickets"
+                    className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-[12px] text-[var(--tk-text)] hover:bg-[var(--tk-surface-muted)]"
+                  >
+                    <ArrowLeft className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                  <h1 className="text-[1.25rem] font-bold tracking-tight text-[var(--tk-text)] truncate">
+                    Klantenkaarten
+                  </h1>
+                </div>
+
+                {loyaltyCards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setLoyaltySearchMode(true)}
+                    aria-label="Zoek klantenkaart"
+                    className="min-h-[44px] min-w-[44px] -mr-1.5 flex items-center justify-center rounded-[12px] text-[var(--tk-text)] hover:bg-[var(--tk-surface-muted)]"
+                  >
+                    <Search className="w-[22px] h-[22px]" strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                )}
+              </>
+            )
+          ) : showExpiredView ? (
             <>
               <div className="flex items-center gap-1 min-w-0">
                 <button
@@ -627,6 +790,15 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShowLoyaltyView(true)}
+                  aria-label="Klantenkaarten"
+                  title="Klantenkaarten"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[12px] text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)] hover:bg-[var(--tk-surface-muted)]"
+                >
+                  <CreditCard className="w-[21px] h-[21px]" strokeWidth={1.7} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSettingsOpen(true)}
                   aria-label="Instellingen"
                   className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[12px] text-[var(--tk-text)] hover:bg-[var(--tk-surface-muted)]"
@@ -639,7 +811,7 @@ export default function App() {
         </div>
 
         {/* Category text filters — visible ONLY in search mode */}
-        {searchMode && !showExpiredView && (
+        {searchMode && !showExpiredView && !showLoyaltyView && (
           <div
             role="group"
             aria-label="Filter op categorie"
@@ -677,70 +849,102 @@ export default function App() {
       </header>
 
       <main className="max-w-2xl mx-auto px-4 pt-3">
-        {monthlySections.length === 0 ? (
-          <div className="py-20 text-center">
-            <p className="text-[1rem] font-semibold text-[var(--tk-text)]">
-              {searchMode
-                ? 'Geen tickets gevonden'
-                : showExpiredView
-                  ? 'Geen vervallen tickets'
-                  : 'Nog geen tickets'}
-            </p>
-            {!searchMode && !showExpiredView && (
-              <button
-                type="button"
-                onClick={() => setAddSheetOpen(true)}
-                className="mt-5 min-h-[48px] px-6 rounded-[12px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold text-[0.9375rem] inline-flex items-center justify-center gap-2"
-              >
-                <Plus className="w-5 h-5" strokeWidth={1.8} aria-hidden="true" />
-                <span>Ticket toevoegen</span>
-              </button>
-            )}
-          </div>
+        {showLoyaltyView ? (
+          <LoyaltyCardsView
+            cards={loyaltyCards}
+            searchQuery={loyaltySearchQuery}
+            onSelectCard={(card) => setSelectedLoyaltyCardId(card.id)}
+            onQuickAddPreset={(preset) => {
+              setEditingLoyaltyCard(null);
+              setInitialLoyaltyPreset(preset);
+              setLoyaltyScannedBarcode(null);
+              setLoyaltyModalOpen(true);
+            }}
+            onOpenAdd={() => {
+              setEditingLoyaltyCard(null);
+              setInitialLoyaltyPreset(null);
+              setLoyaltyScannedBarcode(null);
+              setLoyaltyModalOpen(true);
+            }}
+          />
         ) : (
-          <div className="space-y-6">
-            {monthlySections.map((section) => (
-              <section key={section.key} aria-labelledby={`month-${section.key}`}>
-                <h2
-                  id={`month-${section.key}`}
-                  className="text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] pb-2 border-b border-[var(--tk-border)]"
-                >
-                  {section.label}
-                </h2>
-                <div>
-                  {section.groups.map((group) => (
-                    <TicketCard
-                      key={group.groupKey}
-                      group={group}
-                      expired={showExpiredView}
-                      showCountdown={
-                        !showExpiredView &&
-                        !searchMode &&
-                        nextUpcomingGroup?.groupKey === group.groupKey
-                      }
-                      onSelect={(g) => {
-                        setSelectedGroupKey(g.groupKey);
-                        setSelectedTicketId(g.primary.id);
-                      }}
-                    />
-                  ))}
-                </div>
-              </section>
-            ))}
-          </div>
-        )}
+          <>
+            {monthlySections.length === 0 ? (
+              <div className="py-20 text-center">
+                <p className="text-[1rem] font-semibold text-[var(--tk-text)]">
+                  {searchMode
+                    ? 'Geen tickets gevonden'
+                    : showExpiredView
+                      ? 'Geen vervallen tickets'
+                      : 'Nog geen tickets'}
+                </p>
+                {!searchMode && !showExpiredView && (
+                  <button
+                    type="button"
+                    onClick={() => setAddSheetOpen(true)}
+                    className="mt-5 min-h-[48px] px-6 rounded-[12px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] font-semibold text-[0.9375rem] inline-flex items-center justify-center gap-2"
+                  >
+                    <Plus className="w-5 h-5" strokeWidth={1.8} aria-hidden="true" />
+                    <span>Ticket toevoegen</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {monthlySections.map((section) => (
+                  <section key={section.key} aria-labelledby={`month-${section.key}`}>
+                    <h2
+                      id={`month-${section.key}`}
+                      className="text-[0.8125rem] font-medium text-[var(--tk-text-secondary)] pb-2 border-b border-[var(--tk-border)]"
+                    >
+                      {section.label}
+                    </h2>
+                    <div>
+                      {section.groups.map((group) => (
+                        <TicketCard
+                          key={group.groupKey}
+                          group={group}
+                          expired={showExpiredView}
+                          showCountdown={
+                            !showExpiredView &&
+                            !searchMode &&
+                            nextUpcomingGroup?.groupKey === group.groupKey
+                          }
+                          onSelect={(g) => {
+                            setSelectedGroupKey(g.groupKey);
+                            setSelectedTicketId(g.primary.id);
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            )}
 
-        {/* Gray link to expired tickets at bottom of Home (no tabs) */}
-        {!showExpiredView && !searchMode && (
-          <div className="mt-8 pt-2 text-center">
-            <button
-              type="button"
-              onClick={() => setShowExpiredView(true)}
-              className="min-h-[44px] px-4 text-[0.875rem] font-medium text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)] tabular-nums"
-            >
-              Vervallen tickets ({expiredTickets.length})
-            </button>
-          </div>
+            {/* Quiet secondary links at bottom of Home (no tabs) */}
+            {!showExpiredView && !searchMode && (
+              <div className="mt-8 pt-2 flex items-center justify-center gap-1 flex-wrap text-center">
+                <button
+                  type="button"
+                  onClick={() => setShowLoyaltyView(true)}
+                  className="min-h-[44px] px-3 text-[0.875rem] font-medium text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)] tabular-nums"
+                >
+                  Klantenkaarten ({loyaltyCards.length})
+                </button>
+                <span className="text-[var(--tk-text-secondary)] opacity-40" aria-hidden="true">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowExpiredView(true)}
+                  className="min-h-[44px] px-3 text-[0.875rem] font-medium text-[var(--tk-text-secondary)] hover:text-[var(--tk-text)] tabular-nums"
+                >
+                  Vervallen tickets ({expiredTickets.length})
+                </button>
+              </div>
+            )}
+          </>
         )}
       </main>
 
@@ -748,8 +952,17 @@ export default function App() {
       {!showExpiredView && (
         <button
           type="button"
-          onClick={() => setAddSheetOpen(true)}
-          aria-label="Ticket toevoegen"
+          onClick={() => {
+            if (showLoyaltyView) {
+              setEditingLoyaltyCard(null);
+              setInitialLoyaltyPreset(null);
+              setLoyaltyScannedBarcode(null);
+              setLoyaltyModalOpen(true);
+            } else {
+              setAddSheetOpen(true);
+            }
+          }}
+          aria-label={showLoyaltyView ? 'Klantenkaart toevoegen' : 'Ticket toevoegen'}
           className="fixed bottom-6 right-5 z-30 w-14 h-14 rounded-[16px] bg-[var(--tk-primary)] text-[var(--tk-primary-ink)] flex items-center justify-center active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tk-primary-ink)]"
         >
           <Plus className="w-7 h-7" strokeWidth={2} aria-hidden="true" />
@@ -829,6 +1042,7 @@ export default function App() {
         onOpenLink={handleOpenLinkPaste}
         onOpenCamera={() => {
           setAddSheetOpen(false);
+          setCameraMode('ticket');
           setCameraOpen(true);
         }}
         onOpenManual={handleOpenManual}
@@ -840,9 +1054,17 @@ export default function App() {
         onScanned={handleBarcodeScanned}
         onSwitchToFile={() => {
           setCameraOpen(false);
-          hiddenFileInputRef.current?.click();
+          if (cameraMode === 'ticket') {
+            hiddenFileInputRef.current?.click();
+          }
         }}
-        onSwitchToManual={handleOpenManual}
+        onSwitchToManual={() => {
+          if (cameraMode === 'loyalty') {
+            setCameraOpen(false);
+          } else {
+            handleOpenManual();
+          }
+        }}
       />
 
       <ConfirmTicketModal
@@ -890,6 +1112,38 @@ export default function App() {
         />
       )}
 
+      {activeLoyaltyCard && (
+        <LoyaltyCardDetailScreen
+          card={activeLoyaltyCard}
+          onClose={() => setSelectedLoyaltyCardId(null)}
+          onEdit={(card) => {
+            setEditingLoyaltyCard(card);
+            setInitialLoyaltyPreset(null);
+            setLoyaltyScannedBarcode(null);
+            setLoyaltyModalOpen(true);
+          }}
+          onDelete={handleDeleteLoyaltyCard}
+        />
+      )}
+
+      <LoyaltyCardModal
+        open={loyaltyModalOpen}
+        editingCard={editingLoyaltyCard}
+        initialPreset={initialLoyaltyPreset}
+        scannedBarcode={loyaltyScannedBarcode}
+        onClose={() => {
+          setLoyaltyModalOpen(false);
+          setEditingLoyaltyCard(null);
+          setInitialLoyaltyPreset(null);
+          setLoyaltyScannedBarcode(null);
+        }}
+        onOpenCamera={() => {
+          setCameraMode('loyalty');
+          setCameraOpen(true);
+        }}
+        onSave={handleSaveLoyaltyCard}
+      />
+
       <OriginalFileModal
         ticket={originalViewerTicket}
         onClose={() => setOriginalViewerTicket(null)}
@@ -917,7 +1171,7 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={handleUpdateSettings}
         onBackupImported={async () => {
-          await refreshTickets();
+          await Promise.all([refreshTickets(), refreshLoyaltyCards()]);
         }}
         onCalendarAuthChanged={() => setCalendarAuthTick((n) => n + 1)}
       />

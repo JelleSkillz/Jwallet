@@ -109,7 +109,7 @@ export const CameraScannerModal: React.FC<CameraScannerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col"
+      className="fixed inset-0 z-[60] bg-slate-950 text-white flex flex-col"
       role="dialog"
       aria-modal="true"
       aria-label="Camera scanner voor QR-codes en streepjescodes"

@@ -4,6 +4,7 @@ import {
   type AppSettings,
   type BackupPayload,
   type BackupTicketRecord,
+  type LoyaltyCard,
   type StoredOriginalFile,
   type Ticket,
   type TicketGroup,
@@ -19,10 +20,15 @@ interface TicketKluisDB extends DBSchema {
     key: string;
     value: AppSettings;
   };
+  loyaltyCards: {
+    key: string;
+    value: LoyaltyCard;
+    indexes: {'by-storeName': string};
+  };
 }
 
 const DB_NAME = 'ticketkluis-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const SETTINGS_KEY = 'app-settings';
 const SHARED_CACHE_NAME = 'ticketkluis-shared-inbox';
 const SHARED_PAYLOAD_URL = '/__shared_ticket_payload';
@@ -40,6 +46,10 @@ function getDb(): Promise<IDBPDatabase<TicketKluisDB>> {
         }
         if (!db.objectStoreNames.contains('settings')) {
           db.createObjectStore('settings');
+        }
+        if (!db.objectStoreNames.contains('loyaltyCards')) {
+          const cardStore = db.createObjectStore('loyaltyCards', {keyPath: 'id'});
+          cardStore.createIndex('by-storeName', 'storeName');
         }
       },
     });
@@ -72,6 +82,45 @@ export async function deleteTicketsBulk(ids: string[]): Promise<void> {
   const tx = db.transaction('tickets', 'readwrite');
   await Promise.all(ids.map((id) => tx.store.delete(id)));
   await tx.done;
+}
+
+export async function getAllLoyaltyCards(): Promise<LoyaltyCard[]> {
+  const db = await getDb();
+  const cards = await db.getAll('loyaltyCards');
+  return cards.sort((a, b) => a.storeName.localeCompare(b.storeName, 'nl-BE'));
+}
+
+export async function saveLoyaltyCard(card: LoyaltyCard): Promise<void> {
+  const db = await getDb();
+  await db.put('loyaltyCards', card);
+}
+
+export async function deleteLoyaltyCard(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('loyaltyCards', id);
+}
+
+export async function seedDefaultLoyaltyCardsIfNeeded(
+  defaults: LoyaltyCard[],
+): Promise<{cards: LoyaltyCard[]; settings: AppSettings}> {
+  const [settings, existing] = await Promise.all([getSettings(), getAllLoyaltyCards()]);
+  if (settings.defaultLoyaltyCardsSeeded) {
+    return {cards: existing, settings};
+  }
+
+  const existingIds = new Set(existing.map((c) => c.id));
+  const existingNumbers = new Set(existing.map((c) => c.cardNumber.trim()));
+  for (const card of defaults) {
+    if (existingIds.has(card.id) || existingNumbers.has(card.cardNumber.trim())) {
+      continue;
+    }
+    await saveLoyaltyCard(card);
+  }
+
+  const nextSettings: AppSettings = {...settings, defaultLoyaltyCardsSeeded: true};
+  await saveSettings(nextSettings);
+  const cards = await getAllLoyaltyCards();
+  return {cards, settings: nextSettings};
 }
 
 export async function getSettings(): Promise<AppSettings> {
@@ -247,7 +296,7 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 }
 
 export async function exportBackupJson(): Promise<string> {
-  const tickets = await getAllTickets();
+  const [tickets, loyaltyCards] = await Promise.all([getAllTickets(), getAllLoyaltyCards()]);
   const records: BackupTicketRecord[] = [];
 
   for (const t of tickets) {
@@ -263,9 +312,10 @@ export async function exportBackupJson(): Promise<string> {
 
   const payload: BackupPayload = {
     app: 'TicketKluis',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     tickets: records,
+    loyaltyCards,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -331,6 +381,24 @@ export async function importBackupJson(jsonText: string): Promise<{
 
     await saveTicket(ticket);
     imported += 1;
+  }
+
+  if (Array.isArray(parsed.loyaltyCards)) {
+    const existingCards = await getAllLoyaltyCards();
+    const existingIds = new Set(existingCards.map((c) => c.id));
+    for (const card of parsed.loyaltyCards) {
+      if (!card.id || !card.storeName || existingIds.has(card.id)) continue;
+      await saveLoyaltyCard({
+        id: card.id,
+        storeId: card.storeId || 'custom',
+        storeName: card.storeName,
+        cardNumber: card.cardNumber || '',
+        barcodeFormat: card.barcodeFormat || 'EAN_13',
+        note: card.note,
+        createdAt: card.createdAt || new Date().toISOString(),
+        updatedAt: card.updatedAt || new Date().toISOString(),
+      });
+    }
   }
 
   return {imported, skipped};

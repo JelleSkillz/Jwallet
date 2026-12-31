@@ -12,6 +12,9 @@ export type BarcodeFormat =
   | 'PDF_417'
   | 'AZTEC'
   | 'EAN_13'
+  | 'EAN_8'
+  | 'CODE_39'
+  | 'ITF'
   | 'DATA_MATRIX'
   | 'UNKNOWN';
 
@@ -155,6 +158,7 @@ export interface AppSettings {
   preferredCalendarId: string;
   geminiApiKey?: string;
   notifiedKeys: string[];
+  defaultLoyaltyCardsSeeded?: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -191,9 +195,26 @@ export interface BackupTicketRecord {
   originalFileMimeType?: string;
 }
 
+export interface LoyaltyCard {
+  id: string;
+  /** Preset store ID (e.g. 'aldi', 'delhaize') or 'custom' */
+  storeId: string;
+  /** Display name of the store */
+  storeName: string;
+  /** Card number or raw QR/barcode payload */
+  cardNumber: string;
+  /** Barcode format used to render the scannable code */
+  barcodeFormat: BarcodeFormat;
+  /** Optional short label or note (e.g. 'Xtra', 'Gezinskaart') */
+  note?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BackupPayload {
   app: 'TicketKluis';
-  version: 1;
+  version: 1 | 2;
   exportedAt: string;
   tickets: BackupTicketRecord[];
+  loyaltyCards?: LoyaltyCard[];
 }
