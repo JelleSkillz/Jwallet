@@ -154,6 +154,7 @@ export function inferLoyaltyBarcodeFormat(
   const trimmed = rawValue.trim();
   if (!trimmed) return fallback;
   if (/^\d{13}$/.test(trimmed)) return 'EAN_13';
+  if (/^\d{12}$/.test(trimmed)) return 'UPC_A';
   if (/^\d{8}$/.test(trimmed)) return 'EAN_8';
   if (/^https?:\/\//i.test(trimmed) || trimmed.length > 28) return 'QR_CODE';
   return fallback;
@@ -205,7 +206,7 @@ export const DEFAULT_LOYALTY_CARDS: LoyaltyCard[] = [
     storeId: 'delhaize',
     storeName: 'Delhaize',
     cardNumber: '450160062293',
-    barcodeFormat: 'CODE_128',
+    barcodeFormat: 'UPC_A',
     note: 'SuperPlus',
     createdAt: DEFAULT_CARD_TIMESTAMP,
     updatedAt: DEFAULT_CARD_TIMESTAMP,

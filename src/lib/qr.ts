@@ -27,6 +27,8 @@ export function mapZXingFormat(format: ZXingFormat): BarcodeFormat {
       return 'AZTEC';
     case ZXingFormat.EAN_13:
       return 'EAN_13';
+    case ZXingFormat.UPC_A:
+      return 'UPC_A';
     case ZXingFormat.EAN_8:
       return 'EAN_8';
     case ZXingFormat.CODE_39:
@@ -52,6 +54,8 @@ export function formatLabel(format?: BarcodeFormat): string {
       return 'Aztec-code';
     case 'EAN_13':
       return 'EAN-13 streepjescode';
+    case 'UPC_A':
+      return 'UPC-A streepjescode';
     case 'EAN_8':
       return 'EAN-8 streepjescode';
     case 'CODE_39':
@@ -83,6 +87,7 @@ function decodeWithZXing(imageData: ImageData): DecodedBarcode | null {
       ZXingFormat.PDF_417,
       ZXingFormat.AZTEC,
       ZXingFormat.EAN_13,
+      ZXingFormat.UPC_A,
       ZXingFormat.EAN_8,
       ZXingFormat.CODE_39,
       ZXingFormat.ITF,
@@ -163,6 +168,8 @@ function mapFormatToBwipBcid(format?: BarcodeFormat): string {
       return 'azteccode';
     case 'EAN_13':
       return 'ean13';
+    case 'UPC_A':
+      return 'upca';
     case 'EAN_8':
       return 'ean8';
     case 'CODE_39':
@@ -189,6 +196,7 @@ export function renderBarcodeToCanvas(
   const isLinear =
     format === 'CODE_128' ||
     format === 'EAN_13' ||
+    format === 'UPC_A' ||
     format === 'EAN_8' ||
     format === 'CODE_39' ||
     format === 'ITF';
@@ -197,12 +205,12 @@ export function renderBarcodeToCanvas(
     bcid,
     text: value,
     scale: isLinear ? 4 : 7,
-    paddingwidth: 8,
+    paddingwidth: isLinear ? 12 : 8,
     paddingheight: 8,
     backgroundcolor: 'FFFFFF',
     ...(isLinear
       ? {
-          height: 26,
+          height: 28,
           includetext: true,
           textxalign: 'center' as const,
         }

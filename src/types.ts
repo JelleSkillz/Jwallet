@@ -12,6 +12,7 @@ export type BarcodeFormat =
   | 'PDF_417'
   | 'AZTEC'
   | 'EAN_13'
+  | 'UPC_A'
   | 'EAN_8'
   | 'CODE_39'
   | 'ITF'

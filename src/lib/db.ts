@@ -105,6 +105,22 @@ export async function seedDefaultLoyaltyCardsIfNeeded(
 ): Promise<{cards: LoyaltyCard[]; settings: AppSettings}> {
   const [settings, existing] = await Promise.all([getSettings(), getAllLoyaltyCards()]);
   if (settings.defaultLoyaltyCardsSeeded) {
+    // Migrate previously seeded Delhaize 12-digit card from CODE_128 to UPC_A
+    const delhaize = existing.find(
+      (c) =>
+        c.id === 'default-delhaize' &&
+        c.cardNumber.trim() === '450160062293' &&
+        c.barcodeFormat === 'CODE_128',
+    );
+    if (delhaize) {
+      await saveLoyaltyCard({
+        ...delhaize,
+        barcodeFormat: 'UPC_A',
+        updatedAt: new Date().toISOString(),
+      });
+      const updated = await getAllLoyaltyCards();
+      return {cards: updated, settings};
+    }
     return {cards: existing, settings};
   }
 

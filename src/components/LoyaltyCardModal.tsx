@@ -21,7 +21,8 @@ interface LoyaltyCardModalProps {
 }
 
 const FORMAT_OPTIONS: Array<{value: BarcodeFormat; label: string}> = [
-  {value: 'EAN_13', label: 'EAN-13 (streepjescode)'},
+  {value: 'EAN_13', label: 'EAN-13 (13 cijfers)'},
+  {value: 'UPC_A', label: 'UPC-A (12 cijfers)'},
   {value: 'CODE_128', label: 'Code 128 (streepjescode)'},
   {value: 'QR_CODE', label: 'QR-code'},
   {value: 'EAN_8', label: 'EAN-8'},
@@ -145,6 +146,8 @@ export const LoyaltyCardModal: React.FC<LoyaltyCardModalProps> = ({
     const fallback = preset?.defaultFormat || barcodeFormat;
     if (/^\d{13}$/.test(val.trim())) {
       setBarcodeFormat('EAN_13');
+    } else if (/^\d{12}$/.test(val.trim())) {
+      setBarcodeFormat('UPC_A');
     } else if (/^\d{8}$/.test(val.trim())) {
       setBarcodeFormat('EAN_8');
     } else if (/^https?:\/\//i.test(val.trim())) {
